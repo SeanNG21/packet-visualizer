@@ -51,6 +51,14 @@ class PerformanceImpactTester:
         self.baseline_throughput = 0.0
         self.baseline_latency = 0.0
 
+        # Use dynamic paths
+        self.script_dir = os.path.dirname(os.path.abspath(__file__))
+        self.tests_dir = os.path.dirname(self.script_dir)
+        self.results_dir = os.path.join(self.tests_dir, "results")
+
+        # Create results directory if it doesn't exist
+        os.makedirs(self.results_dir, exist_ok=True)
+
     def setup_environment(self):
         """Setup test environment"""
         print("=" * 80)
@@ -530,7 +538,10 @@ class PerformanceImpactTester:
         """Save results to JSON"""
         print("\n[4/6] Saving results...")
 
-        output_file = "/home/user/nft-tracer-app/tests/results/scenario_2_results.json"
+        output_file = os.path.join(self.results_dir, "scenario_2_results.json")
+
+        # Ensure directory exists
+        os.makedirs(self.results_dir, exist_ok=True)
 
         with open(output_file, 'w') as f:
             json.dump(

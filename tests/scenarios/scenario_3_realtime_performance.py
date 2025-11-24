@@ -51,6 +51,14 @@ class RealtimePerformanceTester:
         self.nft_tracer_api = "http://localhost:5000/api"
         self.nft_tracer_ws = "http://localhost:5000"
 
+        # Use dynamic paths
+        self.script_dir = os.path.dirname(os.path.abspath(__file__))
+        self.tests_dir = os.path.dirname(self.script_dir)
+        self.results_dir = os.path.join(self.tests_dir, "results")
+
+        # Create results directory if it doesn't exist
+        os.makedirs(self.results_dir, exist_ok=True)
+
         # WebSocket client
         self.sio = socketio.Client()
         self.websocket_latencies = deque(maxlen=1000)
@@ -474,7 +482,10 @@ class RealtimePerformanceTester:
         """Save results to JSON"""
         print("\n[3/5] Saving results...")
 
-        output_file = "/home/user/nft-tracer-app/tests/results/scenario_3_results.json"
+        output_file = os.path.join(self.results_dir, "scenario_3_results.json")
+
+        # Ensure directory exists
+        os.makedirs(self.results_dir, exist_ok=True)
 
         with open(output_file, 'w') as f:
             json.dump(

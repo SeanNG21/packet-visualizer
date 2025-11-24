@@ -49,11 +49,47 @@ class DropDetectionTester:
         self.test_target = "192.168.100.1"  # Test target IP
         self.test_port = 8888
 
+        # Use dynamic paths
+        self.script_dir = os.path.dirname(os.path.abspath(__file__))
+        self.tests_dir = os.path.dirname(self.script_dir)
+        self.results_dir = os.path.join(self.tests_dir, "results")
+
+        # Create results directory if it doesn't exist
+        os.makedirs(self.results_dir, exist_ok=True)
+
+    def check_backend_availability(self):
+        """Check if NFT Tracer backend is running"""
+        print("\n[Checking Backend Availability]")
+        try:
+            response = requests.get(f"{self.nft_tracer_api}/health", timeout=2)
+            if response.status_code == 200:
+                print("  ✓ NFT Tracer backend is running")
+                return True
+            else:
+                print(f"  ✗ NFT Tracer backend returned status {response.status_code}")
+                return False
+        except requests.exceptions.ConnectionError:
+            print("  ✗ Cannot connect to NFT Tracer backend (Connection refused)")
+            print("\n  Please start the backend first:")
+            print("    cd backend")
+            print("    sudo python3 app.py")
+            return False
+        except Exception as e:
+            print(f"  ✗ Error checking backend: {e}")
+            return False
+
     def setup_environment(self):
         """Setup test environment"""
         print("=" * 80)
         print("SCENARIO 1: PACKET DROP DETECTION AND ANALYSIS")
         print("=" * 80)
+
+        # Check backend first
+        if not self.check_backend_availability():
+            print("\n⚠ Warning: NFT Tracer backend is not available")
+            print("Tests will run but NFT Tracer results will be skipped\n")
+            input("Press Enter to continue anyway, or Ctrl+C to cancel...")
+
         print("\n[1/5] Setting up test environment...")
 
         # Flush existing rules
@@ -206,18 +242,35 @@ print(f"Sent {{len(packets)}} packets")
         """Start NFT Tracer session via API"""
         print("  ↳ Starting NFT Tracer session...")
 
-        response = requests.post(f"{self.nft_tracer_api}/sessions", json={
-            "mode": "full",
-            "session_id": session_id,
-            "filter": {}
-        })
+        try:
+            response = requests.post(
+                f"{self.nft_tracer_api}/sessions",
+                json={
+                    "mode": "full",
+                    "session_id": session_id,
+                    "filter": {}
+                },
+                timeout=10
+            )
 
-        if response.status_code == 200:
-            session_data = response.json()
-            print(f"  ✓ NFT Tracer session started: {session_data.get('session_id')}")
-            return session_data.get('session_id')
-        else:
-            print(f"  ✗ Failed to start NFT Tracer: {response.text}")
+            if response.status_code == 200:
+                session_data = response.json()
+                print(f"  ✓ NFT Tracer session started: {session_data.get('session_id')}")
+                return session_data.get('session_id')
+            else:
+                print(f"  ✗ Failed to start NFT Tracer (HTTP {response.status_code})")
+                print(f"     Response: {response.text[:200]}")
+                return None
+
+        except requests.exceptions.ConnectionError:
+            print("  ✗ Cannot connect to NFT Tracer backend")
+            print("     Make sure backend is running on http://localhost:5000")
+            return None
+        except requests.exceptions.Timeout:
+            print("  ✗ Request timeout - backend may be overloaded")
+            return None
+        except Exception as e:
+            print(f"  ✗ Error starting NFT Tracer: {e}")
             return None
 
     def stop_nft_tracer(self, session_id: str) -> Dict:
@@ -586,7 +639,10 @@ print(f"Sent {{len(packets)}} packets")
         """Save results to JSON file"""
         print("\n[3/5] Saving results...")
 
-        output_file = "/home/user/nft-tracer-app/tests/results/scenario_1_results.json"
+        output_file = os.path.join(self.results_dir, "scenario_1_results.json")
+
+        # Ensure directory exists
+        os.makedirs(self.results_dir, exist_ok=True)
 
         with open(output_file, 'w') as f:
             json.dump(

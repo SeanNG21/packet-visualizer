@@ -30,7 +30,9 @@ class ReportGenerator:
     """Generate comparison reports and visualizations"""
 
     def __init__(self):
-        self.results_dir = "/home/user/nft-tracer-app/tests/results"
+        # Use dynamic paths
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        self.results_dir = os.path.join(script_dir, "results")
         self.charts_dir = os.path.join(self.results_dir, "charts")
 
         # Load results
