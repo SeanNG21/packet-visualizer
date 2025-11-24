@@ -540,6 +540,7 @@ class PacketEvent:
     rule_seq: Optional[int] = None
     rule_handle: Optional[int] = None
     queue_num: Optional[int] = None
+    trace_type: Optional[str] = None  # NEW: "rule_eval", "chain_exit", "hook_exit" for NFT events
 
 @dataclass
 class LayerStats:
@@ -836,7 +837,7 @@ class RealtimeStats:
                 first_ts = self.skb_tracking[event.skb_addr]['first_ts']
                 latency_us = (event.timestamp - first_ts) * 1_000_000  # convert to microseconds
 
-            # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic for global realtime)
+            # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic synchronized with SessionStatsTracker)
             # Track unique packets
             if event.skb_addr:
                 self.seen_packets.add(event.skb_addr)
@@ -845,7 +846,7 @@ class RealtimeStats:
                 if event.skb_addr not in self.skb_state:
                     self.skb_state[event.skb_addr] = {
                         'saw_nf_hook_slow': False,
-                        'has_netfilter_verdict': False,
+                        'has_rule_eval': False,  # CHANGED: synchronized with SessionStatsTracker
                         'accept_counted': False
                     }
 
@@ -859,24 +860,47 @@ class RealtimeStats:
                     for key in oldest_keys:
                         del self.skb_state[key]
 
-            # Count verdict from netfilter functions only (packet-level, deduplicated)
+            # Count verdict based on trace_type (packet-level, deduplicated) - SYNCHRONIZED WITH SessionStatsTracker
             verdict_to_count = None
-            if event.verdict_name and event.verdict_name != 'UNKNOWN' and event.skb_addr:
-                # Only count from netfilter functions
-                is_netfilter = any(kw in (event.function or '').lower() for kw in ['nf_', 'nft_', 'netfilter'])
-                if is_netfilter:
-                    verdict_key = (event.skb_addr, event.verdict_name)
-                    if verdict_key not in self.seen_verdicts:
-                        self.seen_verdicts.add(verdict_key)
-                        self.packet_verdicts[event.verdict_name] += 1
-                        verdict_to_count = event.verdict_name
-                        self.skb_state[event.skb_addr]['has_netfilter_verdict'] = True
+            trace_type = event.trace_type  # Get trace_type from event (if available from BPF)
 
-                        # Memory cleanup for seen_verdicts
-                        if len(self.seen_verdicts) > 10000:
-                            old_entries = list(self.seen_verdicts)[:2000]
-                            for entry in old_entries:
-                                self.seen_verdicts.discard(entry)
+            if event.verdict_name and event.verdict_name != 'UNKNOWN' and event.skb_addr:
+                if trace_type == "rule_eval":
+                    # Rule-level verdicts: DROP, ACCEPT, JUMP, GOTO, CONTINUE, QUEUE, RETURN
+                    if event.verdict_name in ['DROP', 'ACCEPT', 'JUMP', 'GOTO', 'CONTINUE', 'QUEUE', 'RETURN']:
+                        verdict_key = (event.skb_addr, event.verdict_name)
+                        if verdict_key not in self.seen_verdicts:
+                            self.seen_verdicts.add(verdict_key)
+                            self.packet_verdicts[event.verdict_name] += 1
+                            verdict_to_count = None  # Don't pass to NodeStats for rule_eval
+                            self.skb_state[event.skb_addr]['has_rule_eval'] = True
+
+                elif trace_type == "chain_exit":
+                    # Chain-level verdict: STOLEN
+                    if event.verdict_name == 'STOLEN':
+                        verdict_key = (event.skb_addr, event.verdict_name)
+                        if verdict_key not in self.seen_verdicts:
+                            self.seen_verdicts.add(verdict_key)
+                            self.packet_verdicts[event.verdict_name] += 1
+                            verdict_to_count = 'STOLEN'  # Pass to NodeStats for chain_exit
+
+                else:
+                    # FALLBACK: If no trace_type (old BPF or function trace), use heuristic
+                    # This maintains backward compatibility but is not 100% accurate
+                    is_netfilter = any(kw in (event.function or '').lower() for kw in ['nf_', 'nft_', 'netfilter'])
+                    if is_netfilter:
+                        verdict_key = (event.skb_addr, event.verdict_name)
+                        if verdict_key not in self.seen_verdicts:
+                            self.seen_verdicts.add(verdict_key)
+                            self.packet_verdicts[event.verdict_name] += 1
+                            verdict_to_count = event.verdict_name
+                            self.skb_state[event.skb_addr]['has_rule_eval'] = True
+
+                # Memory cleanup for seen_verdicts
+                if len(self.seen_verdicts) > 10000:
+                    old_entries = list(self.seen_verdicts)[:2000]
+                    for entry in old_entries:
+                        self.seen_verdicts.discard(entry)
 
             # Add event to node (only pass filtered verdict)
             node.add_event(
@@ -984,9 +1008,10 @@ class RealtimeStats:
     def get_summary(self) -> Dict:
         """Get current statistics summary - optimized for frontend graph"""
         with self._lock:
-            # PACKET-LEVEL VERDICT COUNTING: Handle nf_hook_slow without verdict → ACCEPT
+            # PACKET-LEVEL VERDICT COUNTING: Handle nf_hook_slow without rule_eval → ACCEPT
+            # SYNCHRONIZED WITH SessionStatsTracker logic
             for skb_addr, state in self.skb_state.items():
-                if state.get('saw_nf_hook_slow') and not state.get('has_netfilter_verdict') and not state.get('accept_counted'):
+                if state.get('saw_nf_hook_slow') and not state.get('has_rule_eval') and not state.get('accept_counted'):
                     verdict_key = (skb_addr, 'ACCEPT')
                     if verdict_key not in self.seen_verdicts:
                         self.seen_verdicts.add(verdict_key)
@@ -1358,6 +1383,7 @@ class RealtimeTracer:
                     ("func_ip", ct.c_uint64),
                     ("function_name", ct.c_char * 64),
                     ("comm", ct.c_char * 16),
+                    ("trace_type", ct.c_uint8),  # NEW: 0=none, 1=rule_eval, 2=chain_exit, 3=hook_exit
                 ]
             
             event = ct.cast(data, ct.POINTER(TraceEvent)).contents
@@ -1380,7 +1406,18 @@ class RealtimeTracer:
                             del self.func_name_cache[key]
             
             layer = get_layer_from_function(func_name)
-            
+
+            # Map trace_type from BPF (if available)
+            # 0=none, 1=rule_eval, 2=chain_exit, 3=hook_exit
+            trace_type_map = {
+                0: None,
+                1: "rule_eval",
+                2: "chain_exit",
+                3: "hook_exit"
+            }
+            trace_type_value = getattr(event, 'trace_type', 0)  # Default to 0 if not available
+            trace_type_str = trace_type_map.get(trace_type_value, None)
+
             packet_event = PacketEvent(
                 timestamp=ts,
                 skb_addr=hex(event.skb_addr) if event.skb_addr else None,
@@ -1407,7 +1444,8 @@ class RealtimeTracer:
                 chain_addr=hex(event.chain_addr) if event.chain_addr else None,
                 rule_seq=event.rule_seq if event.rule_seq > 0 else None,
                 rule_handle=event.rule_handle if event.rule_handle > 0 else None,
-                queue_num=event.queue_num if event.queue_num > 0 else None
+                queue_num=event.queue_num if event.queue_num > 0 else None,
+                trace_type=trace_type_str  # NEW: Add trace_type for packet-level verdict counting
             )
             
             # Process event and update stats (no longer emit individual events)
