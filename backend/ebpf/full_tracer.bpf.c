@@ -53,6 +53,8 @@ struct hook_state {
     u8 pf;
 };
 BPF_HASH(hook_map, u64, struct hook_state, 10240);
+// MEMORY LEAK FIX: Track skb_addr per thread to enable cleanup in kretprobe
+BPF_HASH(hook_skb_map, u64, u64, 10240);
 
 static __always_inline u32 decode_verdict(s32 raw_ret, u32 raw_u32)
 {
@@ -384,6 +386,7 @@ int kprobe__nf_hook_slow(struct pt_regs *ctx)
     if (!skb || !state)
         return 0;
 
+    u64 tid = bpf_get_current_pid_tgid();
     u64 skb_addr = (u64)skb;
 
     struct hook_state hs = {};
@@ -391,6 +394,8 @@ int kprobe__nf_hook_slow(struct pt_regs *ctx)
     bpf_probe_read_kernel(&hs.pf, sizeof(hs.pf), (char *)state + 1);
 
     hook_map.update(&skb_addr, &hs);
+    // MEMORY LEAK FIX: Store skb_addr to enable cleanup in kretprobe
+    hook_skb_map.update(&tid, &skb_addr);
 
     return 0;
 }
@@ -420,6 +425,14 @@ int kretprobe__nf_hook_slow(struct pt_regs *ctx)
 
     read_comm_safe(evt.comm, sizeof(evt.comm));
     events.perf_submit(ctx, &evt, sizeof(evt));
+
+    // MEMORY LEAK FIX: Cleanup hook_map entry after processing
+    u64 *skb_addr_ptr = hook_skb_map.lookup(&tid);
+    if (skb_addr_ptr) {
+        u64 skb_addr = *skb_addr_ptr;
+        hook_map.delete(&skb_addr);
+        hook_skb_map.delete(&tid);
+    }
 
     return 0;
 }
