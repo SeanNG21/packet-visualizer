@@ -51,6 +51,11 @@ class PerformanceImpactTester:
         self.baseline_throughput = 0.0
         self.baseline_latency = 0.0
 
+        # Authentication
+        self.username = "root"
+        self.password = "123456"
+        self.access_token = None
+
         # Use dynamic paths
         self.script_dir = os.path.dirname(os.path.abspath(__file__))
         self.tests_dir = os.path.dirname(self.script_dir)
@@ -59,12 +64,38 @@ class PerformanceImpactTester:
         # Create results directory if it doesn't exist
         os.makedirs(self.results_dir, exist_ok=True)
 
+    def login(self):
+        """Login to get access token"""
+        try:
+            response = requests.post(
+                f"{self.nft_tracer_api}/auth/login",
+                json={"username": self.username, "password": self.password},
+                timeout=5
+            )
+            if response.status_code == 200:
+                self.access_token = response.json().get('access_token')
+                return True
+            return False
+        except:
+            return False
+
+    def get_auth_headers(self):
+        """Get authorization headers"""
+        if self.access_token:
+            return {"Authorization": f"Bearer {self.access_token}"}
+        return {}
+
     def setup_environment(self):
         """Setup test environment"""
         print("=" * 80)
         print("SCENARIO 2: FIREWALL RULE PERFORMANCE IMPACT ANALYSIS")
         print("=" * 80)
         print("\n[1/6] Setting up test environment...")
+
+        # Login first
+        print("  ↳ Logging in to NFT Tracer...")
+        if not self.login():
+            print("  ⚠ Could not login - NFT Tracer tests may fail")
 
         # Flush existing rules
         subprocess.run(["sudo", "nft", "flush", "ruleset"], check=False)
@@ -379,6 +410,7 @@ class PerformanceImpactTester:
                     "session_id": session_id,
                     "filter": {}
                 },
+                headers=self.get_auth_headers(),
                 timeout=5
             )
 
@@ -397,7 +429,11 @@ class PerformanceImpactTester:
             return
 
         try:
-            requests.delete(f"{self.nft_tracer_api}/sessions/{session_id}", timeout=5)
+            requests.delete(
+                f"{self.nft_tracer_api}/sessions/{session_id}",
+                headers=self.get_auth_headers(),
+                timeout=5
+            )
             print("  ✓ NFT Tracer stopped")
         except:
             pass

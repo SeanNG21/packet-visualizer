@@ -49,6 +49,11 @@ class DropDetectionTester:
         self.test_target = "192.168.100.1"  # Test target IP
         self.test_port = 8888
 
+        # Authentication
+        self.username = "root"
+        self.password = "123456"
+        self.access_token = None
+
         # Use dynamic paths
         self.script_dir = os.path.dirname(os.path.abspath(__file__))
         self.tests_dir = os.path.dirname(self.script_dir)
@@ -57,6 +62,39 @@ class DropDetectionTester:
         # Create results directory if it doesn't exist
         os.makedirs(self.results_dir, exist_ok=True)
 
+    def login(self):
+        """Login to get access token"""
+        print("  ↳ Logging in to NFT Tracer...")
+        try:
+            response = requests.post(
+                f"{self.nft_tracer_api}/auth/login",
+                json={
+                    "username": self.username,
+                    "password": self.password
+                },
+                timeout=5
+            )
+
+            if response.status_code == 200:
+                data = response.json()
+                self.access_token = data.get('access_token')
+                print("  ✓ Login successful")
+                return True
+            else:
+                print(f"  ✗ Login failed (HTTP {response.status_code})")
+                print(f"     Response: {response.text[:200]}")
+                return False
+
+        except Exception as e:
+            print(f"  ✗ Login error: {e}")
+            return False
+
+    def get_auth_headers(self):
+        """Get authorization headers"""
+        if self.access_token:
+            return {"Authorization": f"Bearer {self.access_token}"}
+        return {}
+
     def check_backend_availability(self):
         """Check if NFT Tracer backend is running"""
         print("\n[Checking Backend Availability]")
@@ -64,7 +102,13 @@ class DropDetectionTester:
             response = requests.get(f"{self.nft_tracer_api}/health", timeout=2)
             if response.status_code == 200:
                 print("  ✓ NFT Tracer backend is running")
-                return True
+
+                # Try to login
+                if self.login():
+                    return True
+                else:
+                    print("  ⚠ Could not login - authentication may fail")
+                    return False
             else:
                 print(f"  ✗ NFT Tracer backend returned status {response.status_code}")
                 return False
@@ -250,6 +294,7 @@ print(f"Sent {{len(packets)}} packets")
                     "session_id": session_id,
                     "filter": {}
                 },
+                headers=self.get_auth_headers(),
                 timeout=10
             )
 
@@ -278,14 +323,20 @@ print(f"Sent {{len(packets)}} packets")
         print("  ↳ Stopping NFT Tracer session...")
 
         # Stop session
-        response = requests.delete(f"{self.nft_tracer_api}/sessions/{session_id}")
+        response = requests.delete(
+            f"{self.nft_tracer_api}/sessions/{session_id}",
+            headers=self.get_auth_headers()
+        )
 
         if response.status_code != 200:
             print(f"  ✗ Failed to stop session: {response.text}")
             return {}
 
         # Get statistics
-        stats_response = requests.get(f"{self.nft_tracer_api}/sessions/{session_id}/stats")
+        stats_response = requests.get(
+            f"{self.nft_tracer_api}/sessions/{session_id}/stats",
+            headers=self.get_auth_headers()
+        )
 
         if stats_response.status_code == 200:
             stats = stats_response.json()
@@ -423,7 +474,10 @@ print(f"Sent {{len(packets)}} packets")
         """Analyze NFT Tracer results"""
         try:
             # Get trace file
-            files_response = requests.get(f"{self.nft_tracer_api}/files")
+            files_response = requests.get(
+                f"{self.nft_tracer_api}/files",
+                headers=self.get_auth_headers()
+            )
             if files_response.status_code != 200:
                 return 0, 0, 0
 
@@ -441,7 +495,8 @@ print(f"Sent {{len(packets)}} packets")
 
             # Load trace data
             trace_response = requests.get(
-                f"{self.nft_tracer_api}/traces/{latest_file}"
+                f"{self.nft_tracer_api}/traces/{latest_file}",
+                headers=self.get_auth_headers()
             )
 
             if trace_response.status_code != 200:

@@ -51,6 +51,11 @@ class RealtimePerformanceTester:
         self.nft_tracer_api = "http://localhost:5000/api"
         self.nft_tracer_ws = "http://localhost:5000"
 
+        # Authentication
+        self.username = "root"
+        self.password = "123456"
+        self.access_token = None
+
         # Use dynamic paths
         self.script_dir = os.path.dirname(os.path.abspath(__file__))
         self.tests_dir = os.path.dirname(self.script_dir)
@@ -71,6 +76,27 @@ class RealtimePerformanceTester:
 
         # Setup WebSocket handlers
         self.setup_websocket_handlers()
+
+    def login(self):
+        """Login to get access token"""
+        try:
+            response = requests.post(
+                f"{self.nft_tracer_api}/auth/login",
+                json={"username": self.username, "password": self.password},
+                timeout=5
+            )
+            if response.status_code == 200:
+                self.access_token = response.json().get('access_token')
+                return True
+            return False
+        except:
+            return False
+
+    def get_auth_headers(self):
+        """Get authorization headers"""
+        if self.access_token:
+            return {"Authorization": f"Bearer {self.access_token}"}
+        return {}
 
     def setup_websocket_handlers(self):
         """Setup WebSocket event handlers"""
@@ -103,6 +129,11 @@ class RealtimePerformanceTester:
         print("SCENARIO 3: REAL-TIME MONITORING PERFORMANCE UNDER LOAD")
         print("=" * 80)
         print("\n[1/5] Setting up test environment...")
+
+        # Login first
+        print("  ↳ Logging in to NFT Tracer...")
+        if not self.login():
+            print("  ⚠ Could not login - NFT Tracer tests may fail")
 
         # Flush existing rules
         subprocess.run(["sudo", "nft", "flush", "ruleset"], check=False)
@@ -165,6 +196,7 @@ class RealtimePerformanceTester:
                     "session_id": session_id,
                     "filter": {}
                 },
+                headers=self.get_auth_headers(),
                 timeout=5
             )
 
@@ -179,6 +211,7 @@ class RealtimePerformanceTester:
             rt_response = requests.post(
                 f"{self.nft_tracer_api}/realtime/enable",
                 json={"session_id": session_id},
+                headers=self.get_auth_headers(),
                 timeout=5
             )
 
@@ -202,12 +235,14 @@ class RealtimePerformanceTester:
             # Disable real-time
             requests.post(
                 f"{self.nft_tracer_api}/realtime/disable",
+                headers=self.get_auth_headers(),
                 timeout=5
             )
 
             # Stop session
             requests.delete(
                 f"{self.nft_tracer_api}/sessions/{session_id}",
+                headers=self.get_auth_headers(),
                 timeout=5
             )
 
