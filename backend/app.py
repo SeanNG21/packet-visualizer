@@ -1063,6 +1063,12 @@ class TraceSession:
 
                 self.events_by_func[func_name] += 1
 
+                # MEMORY LEAK FIX: Limit events_by_func dict size
+                if len(self.events_by_func) > 500:
+                    # Keep only top 300 functions by count
+                    sorted_funcs = sorted(self.events_by_func.items(), key=lambda x: x[1], reverse=True)
+                    self.events_by_func = defaultdict(int, dict(sorted_funcs[:300]))
+
                 if func_name in FUNCTION_TO_LAYER:
                     base_layer = FUNCTION_TO_LAYER[func_name]
                     layer = refine_layer_by_hook(func_name, base_layer, event.hook)

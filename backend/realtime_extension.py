@@ -1334,6 +1334,13 @@ class RealtimeTracer:
                 else:
                     func_name = resolve_function_name(self.bpf, event.func_ip)
                     self.func_name_cache[event.func_ip] = func_name
+
+                    # MEMORY LEAK FIX: Limit func_name_cache size
+                    if len(self.func_name_cache) > 1000:
+                        # Remove oldest 200 entries (keep recent 800)
+                        keys_to_remove = list(self.func_name_cache.keys())[:200]
+                        for key in keys_to_remove:
+                            del self.func_name_cache[key]
             
             layer = get_layer_from_function(func_name)
             
@@ -1438,6 +1445,8 @@ class RealtimeTracer:
     
     def reset_stats(self):
         """Reset statistics"""
+        # MEMORY LEAK FIX: Clear function name cache
+        self.func_name_cache.clear()
         self.stats.reset()
 
 # ============================================
@@ -2326,6 +2335,11 @@ class RealtimeExtension:
                 if session_id not in self._session_not_found_logged:
                     print(f"[Warning] Session {session_id} not found in trackers. Available: {list(self.session_trackers.keys())}")
                     self._session_not_found_logged.add(session_id)
+
+                    # MEMORY LEAK FIX: Limit logged session IDs
+                    if len(self._session_not_found_logged) > 100:
+                        # Clear old entries when limit reached
+                        self._session_not_found_logged = set(list(self._session_not_found_logged)[-50:])
     
     def _emit_session_stats_loop(self):
         """Background thread to emit session stats every 1 second for optimal readability
