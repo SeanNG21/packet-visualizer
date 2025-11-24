@@ -93,7 +93,9 @@ class PerformanceImpactTester:
         print("\n[1/6] Setting up test environment...")
 
         print("\n  Note: High-throughput tests may show 'Possibly lost X samples'")
-        print("  This is expected under load and is part of performance measurement.\n")
+        print("  This is expected under load and is part of performance measurement.")
+        print("\n  Memory Usage: Tests will consume 2-5 GB RAM due to eBPF data.")
+        print("  If memory grows too high, restart backend between test runs.\n")
 
         # Login first
         print("  ↳ Logging in to NFT Tracer...")
@@ -495,11 +497,48 @@ class PerformanceImpactTester:
         self.results.append(result)
         return result
 
+    def cleanup_session_data(self):
+        """Force cleanup of session data and memory"""
+        import gc
+
+        # Force garbage collection
+        gc.collect()
+
+        # Try to cleanup old sessions via API
+        try:
+            response = requests.get(
+                f"{self.nft_tracer_api}/sessions",
+                headers=self.get_auth_headers(),
+                timeout=5
+            )
+            if response.status_code == 200:
+                sessions = response.json()
+                # Stop any running sessions
+                for session in sessions:
+                    session_id = session.get('session_id')
+                    if session_id:
+                        try:
+                            requests.delete(
+                                f"{self.nft_tracer_api}/sessions/{session_id}",
+                                headers=self.get_auth_headers(),
+                                timeout=5
+                            )
+                        except:
+                            pass
+        except:
+            pass
+
+        # Sleep to allow cleanup
+        time.sleep(2)
+
     def test_ruleset_configuration(self, config_name: str, ruleset_func):
         """Test a specific ruleset configuration with different tools"""
         print(f"\n{'='*80}")
         print(f"Testing: {config_name}")
         print(f"{'='*80}")
+
+        # Cleanup before starting
+        self.cleanup_session_data()
 
         # Create ruleset
         ruleset_size = ruleset_func()
@@ -531,6 +570,10 @@ class PerformanceImpactTester:
         )
 
         self.stop_nft_tracer(nft_session)
+
+        # Force cleanup after test
+        print("  ↳ Cleaning up...")
+        self.cleanup_session_data()
 
         time.sleep(5)
 
