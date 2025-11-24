@@ -302,7 +302,16 @@ class NodeStats:
     """Statistics for a pipeline node (e.g., NIC, Netfilter PREROUTING, etc.)"""
     count: int = 0
     unique_skbs: set = field(default_factory=set)
-    latencies_us: List[float] = field(default_factory=list)  # microseconds
+
+    # MEMORY LEAK FIX: Replace unbounded list with streaming statistics
+    # Instead of storing ALL latency values (22+ MB/sec growth!), keep only summary stats
+    latency_count: int = 0
+    latency_sum: float = 0.0
+    latency_min: float = float('inf')
+    latency_max: float = 0.0
+    # Keep only last 1000 samples for percentile calculation
+    latencies_us: deque = field(default_factory=lambda: deque(maxlen=1000))
+
     function_calls: Dict[str, int] = field(default_factory=lambda: defaultdict(int))
     verdict_breakdown: Dict[str, int] = field(default_factory=lambda: defaultdict(int))
     error_count: int = 0
@@ -324,13 +333,30 @@ class NodeStats:
         to avoid double-counting. Caller is responsible for filtering.
         """
         self.count += 1
-        # Only track unique SKBs if skb_addr is valid (not empty/None)
+
+        # MEMORY LEAK FIX: Limit unique_skbs set size
         if skb_addr and skb_addr != '':
             self.unique_skbs.add(skb_addr)
+            if len(self.unique_skbs) > 5000:
+                # Keep only recent 3000 SKBs
+                skb_list = list(self.unique_skbs)
+                self.unique_skbs = set(skb_list[-3000:])
+
+        # MEMORY LEAK FIX: Use streaming stats instead of storing all values
         if latency_us > 0:
-            self.latencies_us.append(latency_us)
+            self.latency_count += 1
+            self.latency_sum += latency_us
+            self.latency_min = min(self.latency_min, latency_us)
+            self.latency_max = max(self.latency_max, latency_us)
+            self.latencies_us.append(latency_us)  # deque auto-limits to 1000
+
+        # MEMORY LEAK FIX: Limit function_calls dict size
         if function:
             self.function_calls[function] += 1
+            if len(self.function_calls) > 200:
+                # Keep only top 100 functions by count
+                sorted_funcs = sorted(self.function_calls.items(), key=lambda x: x[1], reverse=True)
+                self.function_calls = defaultdict(int, dict(sorted_funcs[:100]))
 
         # Count verdict if provided (caller must filter by trace_type == "chain_exit")
         if verdict and verdict != 'UNKNOWN':
@@ -338,22 +364,43 @@ class NodeStats:
             if verdict == 'DROP':
                 self.drop_count += 1
 
+            # MEMORY LEAK FIX: Limit verdict_breakdown (should be small but still limit)
+            if len(self.verdict_breakdown) > 50:
+                sorted_verdicts = sorted(self.verdict_breakdown.items(), key=lambda x: x[1], reverse=True)
+                self.verdict_breakdown = defaultdict(int, dict(sorted_verdicts[:20]))
+
         if error:
             self.error_count += 1
 
     def get_latency_percentiles(self) -> Dict[str, float]:
-        """Calculate latency percentiles"""
-        if not self.latencies_us:
-            return {'p50': 0, 'p90': 0, 'p99': 0, 'avg': 0}
+        """Calculate latency percentiles using streaming stats"""
+        if self.latency_count == 0:
+            return {'p50': 0, 'p90': 0, 'p99': 0, 'avg': 0, 'min': 0, 'max': 0}
 
-        import numpy as np
-        latencies = np.array(self.latencies_us)
-        return {
-            'p50': float(np.percentile(latencies, 50)),
-            'p90': float(np.percentile(latencies, 90)),
-            'p99': float(np.percentile(latencies, 99)),
-            'avg': float(np.mean(latencies))
-        }
+        # Use streaming average for efficiency
+        avg = self.latency_sum / self.latency_count
+
+        # Calculate percentiles from last 1000 samples (if available)
+        if len(self.latencies_us) > 0:
+            import numpy as np
+            latencies = np.array(list(self.latencies_us))
+            return {
+                'p50': float(np.percentile(latencies, 50)),
+                'p90': float(np.percentile(latencies, 90)),
+                'p99': float(np.percentile(latencies, 99)),
+                'avg': float(avg),
+                'min': float(self.latency_min),
+                'max': float(self.latency_max)
+            }
+        else:
+            return {
+                'p50': float(avg),
+                'p90': float(avg),
+                'p99': float(avg),
+                'avg': float(avg),
+                'min': float(self.latency_min),
+                'max': float(self.latency_max)
+            }
 
     def get_top_functions(self, limit: int = 3) -> List[Dict]:
         """Get top N functions with count and percentage"""
@@ -639,7 +686,14 @@ class RealtimeStats:
         if edge_key not in self.edges:
             self.edges[edge_key] = EdgeStats(from_node=from_node, to_node=to_node)
         self.edges[edge_key].count += 1
-    
+
+        # MEMORY LEAK FIX: Limit edges dictionary size
+        # Edges can grow to O(n²) with n nodes, limit to reasonable size
+        if len(self.edges) > 500:
+            # Keep only top 300 edges by count
+            sorted_edges = sorted(self.edges.items(), key=lambda x: x[1].count, reverse=True)
+            self.edges = dict(sorted_edges[:300])
+
     def _detect_direction(self, hook_name: str, layer_name: str, function: str, hook: int) -> str:
         """Detect packet direction (Inbound or Outbound) using new pipeline mapping"""
         # First try to use function-based detection
@@ -1675,6 +1729,13 @@ class SessionStatsTracker:
         if edge_key not in self.edges:
             self.edges[edge_key] = EdgeStats(from_node=from_node, to_node=to_node)
         self.edges[edge_key].count += 1
+
+        # MEMORY LEAK FIX: Limit edges dictionary size
+        # Edges can grow to O(n²) with n nodes, limit to reasonable size
+        if len(self.edges) > 500:
+            # Keep only top 300 edges by count
+            sorted_edges = sorted(self.edges.items(), key=lambda x: x[1].count, reverse=True)
+            self.edges = dict(sorted_edges[:300])
 
     def _track_pipeline_membership(self, skb_addr: str, node_name: str):
         """
