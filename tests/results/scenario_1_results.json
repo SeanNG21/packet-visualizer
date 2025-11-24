@@ -1,0 +1,32 @@
+[
+  {
+    "test_case": "TC1.1_Drop_By_IP",
+    "tool": "NFT Tracer",
+    "packets_sent": 100,
+    "packets_detected": 0,
+    "drops_detected": 0,
+    "drops_expected": 100,
+    "detection_accuracy": 0.0,
+    "cpu_usage_avg": 96.0,
+    "cpu_usage_max": 97.0,
+    "memory_mb": 0.0,
+    "execution_time_sec": 6.4949235916137695,
+    "false_positives": 0,
+    "timestamp": "2025-11-24T22:53:01.009871"
+  },
+  {
+    "test_case": "TC1.2_Drop_By_Port",
+    "tool": "NFT Tracer",
+    "packets_sent": 100,
+    "packets_detected": 0,
+    "drops_detected": 0,
+    "drops_expected": 100,
+    "detection_accuracy": 0.0,
+    "cpu_usage_avg": 95.5,
+    "cpu_usage_max": 98.0,
+    "memory_mb": 0.0,
+    "execution_time_sec": 6.466139316558838,
+    "false_positives": 0,
+    "timestamp": "2025-11-24T22:53:11.551941"
+  }
+]
