@@ -786,8 +786,9 @@ class RealtimeStats:
                         verdict_to_count = event.verdict_name
                         node.counted_verdicts.add(verdict_key)
 
-                        # Cleanup to prevent memory bloat
-                        if len(node.counted_verdicts) > 10000:
+                        # MEMORY LEAK FIX: More aggressive cleanup to prevent memory bloat
+                        # Reduced threshold from 10000 to 5000 for earlier cleanup
+                        if len(node.counted_verdicts) > 5000:
                             old_entries = list(node.counted_verdicts)[:2000]
                             for entry in old_entries:
                                 node.counted_verdicts.discard(entry)
@@ -824,8 +825,9 @@ class RealtimeStats:
                 # ENHANCED: Track pipeline membership (which pipelines this SKB has entered)
                 self._track_pipeline_membership(event.skb_addr, pipeline_layer)
 
-                # Limit path history and cleanup old SKB tracking
-                if len(self.skb_paths) > 10000:
+                # MEMORY LEAK FIX: More aggressive cleanup to prevent memory bloat
+                # Reduced threshold from 10000 to 5000 for earlier cleanup
+                if len(self.skb_paths) > 5000:
                     oldest_keys = list(self.skb_paths.keys())[:1000]
                     for key in oldest_keys:
                         # Cleanup in-flight packets for stale SKBs
@@ -884,8 +886,10 @@ class RealtimeStats:
                 latency_ns = int((event.timestamp - skb_info['first_ts']) * 1_000_000_000)
                 layer_stats.total_latency_ns += latency_ns
                 layer_stats.latency_count += 1
-                
-                if len(self.skb_tracking) > 10000:
+
+                # MEMORY LEAK FIX: More aggressive cleanup to prevent memory bloat
+                # Reduced threshold from 10000 to 5000 for earlier cleanup
+                if len(self.skb_tracking) > 5000:
                     oldest_keys = list(self.skb_tracking.keys())[:1000]
                     for key in oldest_keys:
                         del self.skb_tracking[key]

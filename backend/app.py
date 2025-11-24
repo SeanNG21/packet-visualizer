@@ -79,6 +79,12 @@ EXCLUDED_PORTS = set([
 ])
 TRACE_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "data", "cache", "trace_config.json")
 
+# MEMORY LEAK FIX: Limit completed_traces to prevent unbounded memory growth
+# Max 5000 traces = ~250MB - 2.5GB (depending on trace size)
+MAX_COMPLETED_TRACES = 5000
+# Remove oldest 1000 traces when limit is reached
+CLEANUP_BATCH_SIZE = 1000
+
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
@@ -766,6 +772,17 @@ class TraceSession:
         print(f"[DEBUG] Session {session_id} created in {mode.upper()} mode")
         print(f"[DEBUG] Excluded ports (no self-tracing): {sorted(EXCLUDED_PORTS)}")
 
+    def _add_completed_trace(self, trace):
+        """
+        MEMORY LEAK FIX: Safely append to completed_traces with size limit.
+        Removes oldest traces when limit is exceeded.
+        Should be called with self.lock held.
+        """
+        self.completed_traces.append(trace)
+        if len(self.completed_traces) > MAX_COMPLETED_TRACES:
+            # Remove oldest traces (from the beginning of the list)
+            del self.completed_traces[:CLEANUP_BATCH_SIZE]
+
     def start(self) -> bool:
         if not BCC_AVAILABLE:
             return False
@@ -916,7 +933,7 @@ class TraceSession:
 
         with self.lock:
             for skb_addr, trace in self.packet_traces.items():
-                self.completed_traces.append(trace)
+                self._add_completed_trace(trace)
             self.packet_traces.clear()
 
         output_path = self._export_json()
@@ -966,7 +983,7 @@ class TraceSession:
 
                 for packet_key in to_complete:
                     trace = self.packet_traces.pop(packet_key)
-                    self.completed_traces.append(trace)
+                    self._add_completed_trace(trace)
 
     def _handle_nft_event(self, cpu, data, size):
         event = self.bpf_nft["events"].event(data)
@@ -991,7 +1008,7 @@ class TraceSession:
 
             if nft_event.trace_type == 0:
                 if nft_event.verdict in [0, 2]:
-                    self.completed_traces.append(trace)
+                    self._add_completed_trace(trace)
                     del self.packet_traces[packet_key]
 
     def _handle_full_event(self, cpu, data, size):
@@ -1117,7 +1134,7 @@ class TraceSession:
                 if event.event_type == 1:
                     if event.verdict in [0, 2]:
                         if packet_key in self.packet_traces:
-                            self.completed_traces.append(trace)
+                            self._add_completed_trace(trace)
                             del self.packet_traces[packet_key]
 
     def _get_skb_addr(self, skb_addr: int, chain_addr: int) -> int:
