@@ -127,7 +127,7 @@ def check_nft_tracer_running():
         print("  ✗ NFT Tracer backend is not running")
         print(f"     Error: {e}")
         print("\n  Please start the NFT Tracer backend:")
-        print("    cd /home/user/nft-tracer-app/backend")
+        print("    cd /home/sean/Downloads/nft-tracer-app/backend")
         print("    sudo python3 app.py")
         return False
 
@@ -167,11 +167,11 @@ def main():
     # Test scenarios
     scenarios = [
         ("Scenario 1: Packet Drop Detection",
-         "/home/user/nft-tracer-app/tests/scenarios/scenario_1_drop_detection.py"),
+         "/home/sean/Downloads/nft-tracer-app/tests/scenarios/scenario_1_drop_detection.py"),
         ("Scenario 2: Performance Impact",
-         "/home/user/nft-tracer-app/tests/scenarios/scenario_2_performance_impact.py"),
+         "/home/sean/Downloads/nft-tracer-app/tests/scenarios/scenario_2_performance_impact.py"),
         ("Scenario 3: Real-time Performance",
-         "/home/user/nft-tracer-app/tests/scenarios/scenario_3_realtime_performance.py"),
+         "/home/sean/Downloads/nft-tracer-app/tests/scenarios/scenario_3_realtime_performance.py"),
     ]
 
     # Track results
@@ -209,7 +209,7 @@ def main():
     # Generate report
     print_header("GENERATING COMPARISON REPORT")
 
-    report_script = "/home/user/nft-tracer-app/tests/generate_comparison_report.py"
+    report_script = "/home/sean/Downloads/nft-tracer-app/tests/generate_comparison_report.py"
 
     if os.path.exists(report_script):
         print("Running report generator...")
@@ -218,7 +218,7 @@ def main():
         if result.returncode == 0:
             print("\n✓ Report generated successfully")
             print("\nView report at:")
-            print("  /home/user/nft-tracer-app/tests/results/comparison_report.html")
+            print("  /home/sean/Downloads/nft-tracer-app/tests/results/comparison_report.html")
         else:
             print("\n⚠ Report generation failed")
     else:

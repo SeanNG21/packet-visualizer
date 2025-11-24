@@ -33,7 +33,7 @@ Tài liệu này hướng dẫn chi tiết cách chạy **3 kịch bản thử n
 ### Bước 1: Cài Đặt Dependencies
 
 ```bash
-cd /home/user/nft-tracer-app/tests
+cd /home/sean/Downloads/nft-tracer-app/tests
 sudo ./setup_test_environment.sh
 ```
 
@@ -48,7 +48,7 @@ Script này sẽ cài đặt:
 
 **Terminal 1** (Backend):
 ```bash
-cd /home/user/nft-tracer-app/backend
+cd /home/sean/Downloads/nft-tracer-app/backend
 sudo python3 app.py
 ```
 
@@ -60,7 +60,7 @@ Giữ terminal này chạy trong suốt quá trình test.
 
 #### Option A: Chạy Tất Cả (Khuyến Nghị)
 ```bash
-cd /home/user/nft-tracer-app/tests
+cd /home/sean/Downloads/nft-tracer-app/tests
 sudo python3 run_all_scenarios.py
 ```
 
@@ -97,7 +97,7 @@ tests/results/
 ### 2. Generate Báo Cáo HTML
 
 ```bash
-cd /home/user/nft-tracer-app/tests
+cd /home/sean/Downloads/nft-tracer-app/tests
 python3 generate_comparison_report.py
 ```
 

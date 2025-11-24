@@ -1,0 +1,11 @@
+{
+  "test_name": "Packet Tracing Accuracy (Debug)",
+  "test_date": "2025-11-24T16:48:05.851299",
+  "duration_seconds": 10.15,
+  "packets_sent": 20,
+  "nft_tracer_captured": null,
+  "tcpdump_captured": 0,
+  "accuracy_percentage": 0,
+  "absolute_difference": 0,
+  "status": "FAIL \u2717"
+}

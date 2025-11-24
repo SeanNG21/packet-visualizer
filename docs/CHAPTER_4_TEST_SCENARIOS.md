@@ -339,7 +339,7 @@ parallel -j 100 iperf3 -c <server> -t 300 -i 1
 
 ```bash
 # 1. Cài đặt dependencies
-cd /home/user/nft-tracer-app/tests
+cd /home/sean/Downloads/nft-tracer-app/tests
 chmod +x setup_test_environment.sh
 ./setup_test_environment.sh
 
@@ -355,21 +355,21 @@ sudo apt-get install -y iperf3 hping3 sockperf
 ### Chạy Kịch Bản 1
 
 ```bash
-cd /home/user/nft-tracer-app/tests
+cd /home/sean/Downloads/nft-tracer-app/tests
 sudo python3 scenario_1_drop_detection.py
 ```
 
 ### Chạy Kịch Bản 2
 
 ```bash
-cd /home/user/nft-tracer-app/tests
+cd /home/sean/Downloads/nft-tracer-app/tests
 sudo python3 scenario_2_performance_impact.py
 ```
 
 ### Chạy Kịch Bản 3
 
 ```bash
-cd /home/user/nft-tracer-app/tests
+cd /home/sean/Downloads/nft-tracer-app/tests
 sudo python3 scenario_3_realtime_performance.py
 ```
 

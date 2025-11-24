@@ -86,7 +86,7 @@ The test suite includes **3 comprehensive scenarios** designed to:
 Run the setup script to install all dependencies:
 
 ```bash
-cd /home/user/nft-tracer-app/tests
+cd /home/sean/Downloads/nft-tracer-app/tests
 sudo ./setup_test_environment.sh
 ```
 
@@ -102,7 +102,7 @@ This installs:
 Before running tests, ensure the NFT Tracer backend is running:
 
 ```bash
-cd /home/user/nft-tracer-app/backend
+cd /home/sean/Downloads/nft-tracer-app/backend
 sudo python3 app.py
 ```
 
@@ -111,7 +111,7 @@ sudo python3 app.py
 Execute the complete test suite (20-30 minutes):
 
 ```bash
-cd /home/user/nft-tracer-app/tests
+cd /home/sean/Downloads/nft-tracer-app/tests
 sudo python3 run_all_scenarios.py
 ```
 

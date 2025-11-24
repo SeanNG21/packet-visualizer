@@ -1,0 +1,12 @@
+{
+  "test_name": "Packet Tracing Accuracy (Ultimate)",
+  "test_date": "2025-11-24T17:03:01.703222",
+  "duration_seconds": 13.66,
+  "packets_sent": 50,
+  "nft_tracer_captured": 36313,
+  "tcpdump_captured": 579,
+  "accuracy_percentage": 6271.68,
+  "absolute_difference": 35734,
+  "status": "PASS \u2713",
+  "api_endpoint": "/api/realtime/stats"
+}
