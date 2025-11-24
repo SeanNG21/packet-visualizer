@@ -638,6 +638,12 @@ class RealtimeStats:
         self.start_time = time.time()
         self._lock = threading.Lock()
 
+        # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic across all modes)
+        self.packet_verdicts = defaultdict(int)  # verdict_name -> count (packet-level)
+        self.seen_verdicts = set()  # (skb_addr, verdict_name) - deduplicate verdicts per packet
+        self.seen_packets = set()  # unique skb_addr
+        self.skb_state = {}  # skb_addr -> {'saw_nf_hook_slow': bool, 'has_rule_eval': bool, 'accept_counted': bool}
+
         # NEW: Pipeline stats for Inbound/Outbound visualization
         self.stats_by_direction_layer = {
             'Inbound': defaultdict(int),
@@ -830,29 +836,47 @@ class RealtimeStats:
                 first_ts = self.skb_tracking[event.skb_addr]['first_ts']
                 latency_us = (event.timestamp - first_ts) * 1_000_000  # convert to microseconds
 
-            # VERDICT FILTERING LOGIC - Only count verdicts from netfilter functions with deduplication
-            # Global realtime traces kernel functions (not NFT events), so we use function-based filtering
+            # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic for global realtime)
+            # Track unique packets
+            if event.skb_addr:
+                self.seen_packets.add(event.skb_addr)
+
+                # Track packet state
+                if event.skb_addr not in self.skb_state:
+                    self.skb_state[event.skb_addr] = {
+                        'saw_nf_hook_slow': False,
+                        'has_netfilter_verdict': False,
+                        'accept_counted': False
+                    }
+
+                # Track nf_hook_slow
+                if event.function and 'nf_hook_slow' in event.function:
+                    self.skb_state[event.skb_addr]['saw_nf_hook_slow'] = True
+
+                # Memory cleanup for skb_state
+                if len(self.skb_state) > 10000:
+                    oldest_keys = list(self.skb_state.keys())[:2000]
+                    for key in oldest_keys:
+                        del self.skb_state[key]
+
+            # Count verdict from netfilter functions only (packet-level, deduplicated)
             verdict_to_count = None
-            if event.verdict_name and event.verdict_name != 'UNKNOWN':
-                # Check if this is a netfilter function
+            if event.verdict_name and event.verdict_name != 'UNKNOWN' and event.skb_addr:
+                # Only count from netfilter functions
                 is_netfilter = any(kw in (event.function or '').lower() for kw in ['nf_', 'nft_', 'netfilter'])
-                if is_netfilter and event.skb_addr:
-                    # Initialize counted_verdicts set for this node if not exists
-                    if not hasattr(node, 'counted_verdicts'):
-                        node.counted_verdicts = set()
-
-                    # Deduplicate by (skb_addr, verdict) - count each verdict once per packet
+                if is_netfilter:
                     verdict_key = (event.skb_addr, event.verdict_name)
-                    if verdict_key not in node.counted_verdicts:
+                    if verdict_key not in self.seen_verdicts:
+                        self.seen_verdicts.add(verdict_key)
+                        self.packet_verdicts[event.verdict_name] += 1
                         verdict_to_count = event.verdict_name
-                        node.counted_verdicts.add(verdict_key)
+                        self.skb_state[event.skb_addr]['has_netfilter_verdict'] = True
 
-                        # MEMORY LEAK FIX: More aggressive cleanup to prevent memory bloat
-                        # Reduced threshold from 10000 to 5000 for earlier cleanup
-                        if len(node.counted_verdicts) > 5000:
-                            old_entries = list(node.counted_verdicts)[:2000]
+                        # Memory cleanup for seen_verdicts
+                        if len(self.seen_verdicts) > 10000:
+                            old_entries = list(self.seen_verdicts)[:2000]
                             for entry in old_entries:
-                                node.counted_verdicts.discard(entry)
+                                self.seen_verdicts.discard(entry)
 
             # Add event to node (only pass filtered verdict)
             node.add_event(
@@ -960,6 +984,15 @@ class RealtimeStats:
     def get_summary(self) -> Dict:
         """Get current statistics summary - optimized for frontend graph"""
         with self._lock:
+            # PACKET-LEVEL VERDICT COUNTING: Handle nf_hook_slow without verdict → ACCEPT
+            for skb_addr, state in self.skb_state.items():
+                if state.get('saw_nf_hook_slow') and not state.get('has_netfilter_verdict') and not state.get('accept_counted'):
+                    verdict_key = (skb_addr, 'ACCEPT')
+                    if verdict_key not in self.seen_verdicts:
+                        self.seen_verdicts.add(verdict_key)
+                        self.packet_verdicts['ACCEPT'] += 1
+                        state['accept_counted'] = True
+
             uptime = time.time() - self.start_time
             current_ts = time.time()
 
@@ -991,13 +1024,6 @@ class RealtimeStats:
                     pipeline_dict['name'] = pipeline_name
                     pipelines_data.append(pipeline_dict)
 
-            # Calculate total verdict statistics across all netfilter nodes
-            total_verdicts = defaultdict(int)
-            for node_name, node_stats in self.nodes.items():
-                if 'Netfilter' in node_name and node_stats.verdict_breakdown:
-                    for verdict, count in node_stats.verdict_breakdown.items():
-                        total_verdicts[verdict] += count
-
             # ENHANCED: Top Latency Contributors (for latency hotspot panel)
             latency_ranking = []
             total_latency = 0
@@ -1020,10 +1046,13 @@ class RealtimeStats:
                 else:
                     item['percentage'] = 0
 
+            # Use packet-level unique count
+            total_unique_packets = len(self.seen_packets)
+
             return {
-                'total_packets': self.total_packets,
+                'total_packets': total_unique_packets,  # CHANGED: Use packet-level count
                 'uptime_seconds': round(uptime, 2),
-                'packets_per_second': round(self.total_packets / max(uptime, 1), 2),
+                'packets_per_second': round(total_unique_packets / max(uptime, 1), 2),
                 'hooks': hooks_data,
                 'recent_events': list(self.recent_events)[-100:],
                 # NEW: Pipeline stats for Inbound/Outbound visualization
@@ -1036,8 +1065,8 @@ class RealtimeStats:
                 'edges': edges_data,
                 # ENHANCED: Pipeline completion statistics
                 'pipelines': pipelines_data,
-                # ENHANCED: Total verdict statistics
-                'total_verdicts': dict(total_verdicts),
+                # CHANGED: Use packet-level verdicts
+                'total_verdicts': dict(self.packet_verdicts),
                 # ENHANCED: Top latency contributors for hotspot analysis
                 'top_latency': latency_ranking[:10]
             }
@@ -1050,6 +1079,13 @@ class RealtimeStats:
             self.recent_events.clear()
             self.total_packets = 0
             self.start_time = time.time()
+
+            # PACKET-LEVEL VERDICT COUNTING: Reset new variables
+            self.packet_verdicts = defaultdict(int)
+            self.seen_verdicts = set()
+            self.seen_packets = set()
+            self.skb_state = {}
+
             # NEW: Reset pipeline stats
             self.stats_by_direction_layer = {
                 'Inbound': defaultdict(int),
@@ -1059,7 +1095,8 @@ class RealtimeStats:
             self.nodes.clear()
             self.edges.clear()
             self.skb_paths.clear()
-            # ENHANCED: Reset pipeline tracking
+
+            # Reset pipelines
             self.pipelines = {
                 'Inbound': PipelineStats(active_nodes={
                     'NIC', 'Driver (NAPI)', 'GRO', 'TC Ingress',
@@ -1694,6 +1731,12 @@ class SessionStatsTracker:
         self.total_packets = 0
         self.total_events = 0
 
+        # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic across all modes)
+        self.packet_verdicts = defaultdict(int)  # verdict_name -> count (packet-level)
+        self.seen_verdicts = set()  # (skb_addr, verdict_name) - deduplicate verdicts per packet
+        self.seen_packets = set()  # unique skb_addr
+        self.skb_state = {}  # skb_addr -> {'saw_nf_hook_slow': bool, 'has_rule_eval': bool, 'accept_counted': bool}
+
         # Hook-based stats: hook_name -> HookStats
         self.hooks = defaultdict(lambda: {
             'packets_total': 0,
@@ -1850,47 +1893,69 @@ class SessionStatsTracker:
             # DEBUG: Log verdict info for first few events
             if self.total_events <= 10 and verdict != 255:
                 print(f"[SessionStats {self.session_id}] Verdict event #{self.total_events}: "
-                      f"func={func_name}, verdict={verdict_name} ({verdict}), hook={hook_name}, trace_type={trace_type}")
+                      f"func={func_name}, verdict={verdict_name} ({verdict}), hook={hook_name}, trace_type={trace_type}, skb={skb_addr}")
 
-            # VERDICT COUNTING LOGIC - Support both NFT events and function trace events:
-            # 1. If trace_type exists (NFT events): ONLY count from "chain_exit" events
-            # 2. If no trace_type (function trace events from global realtime): Count from netfilter functions with deduplication
-            if verdict != 255 and verdict_name != 'UNKNOWN':
+            # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic)
+            # Track unique packets
+            if skb_addr:
+                self.seen_packets.add(skb_addr)
+
+                # Track packet state
+                if skb_addr not in self.skb_state:
+                    self.skb_state[skb_addr] = {
+                        'saw_nf_hook_slow': False,
+                        'has_rule_eval': False,
+                        'accept_counted': False
+                    }
+
+                # Track nf_hook_slow
+                if func_name and 'nf_hook_slow' in func_name:
+                    self.skb_state[skb_addr]['saw_nf_hook_slow'] = True
+
+                # Memory cleanup for skb_state
+                if len(self.skb_state) > 10000:
+                    oldest_keys = list(self.skb_state.keys())[:2000]
+                    for key in oldest_keys:
+                        del self.skb_state[key]
+
+            # Count verdict based on trace_type (packet-level, deduplicated)
+            if verdict != 255 and verdict_name != 'UNKNOWN' and skb_addr:
                 should_count = False
 
-                if trace_type:
-                    # Case 1: NFT events with trace_type (session events from nft_tracer.bpf.c)
-                    # ONLY count chain_exit to avoid double-counting from rule_eval/hook_exit
-                    if trace_type == 'chain_exit':
-                        should_count = True
-                        if self.total_events <= 10:
-                            print(f"[SessionStats {self.session_id}] ✓ Verdict counted: {verdict_name} (trace_type=chain_exit)")
-                else:
-                    # Case 2: Function trace events without trace_type (global realtime from full_tracer.bpf.c)
-                    # Count from netfilter functions with per-packet deduplication
-                    is_netfilter = any(kw in func_name.lower() for kw in ['nf_', 'nft_', 'netfilter']) if func_name else False
-                    if is_netfilter:
-                        # Initialize counted_verdicts set if not exists
-                        if 'counted_verdicts' not in layer_stats:
-                            layer_stats['counted_verdicts'] = set()
-
-                        # Deduplicate by (skb_addr, verdict) - count each verdict once per packet
+                if trace_type == "rule_eval":
+                    # Rule-level verdicts: DROP, ACCEPT, JUMP, GOTO, CONTINUE, QUEUE, RETURN
+                    if verdict_name in ['DROP', 'ACCEPT', 'JUMP', 'GOTO', 'CONTINUE', 'QUEUE', 'RETURN']:
                         verdict_key = (skb_addr, verdict_name)
-                        if verdict_key not in layer_stats['counted_verdicts']:
+                        if verdict_key not in self.seen_verdicts:
+                            self.seen_verdicts.add(verdict_key)
+                            self.packet_verdicts[verdict_name] += 1
                             should_count = True
-                            layer_stats['counted_verdicts'].add(verdict_key)
-
-                            # Cleanup to prevent memory bloat
-                            if len(layer_stats['counted_verdicts']) > 10000:
-                                old_entries = list(layer_stats['counted_verdicts'])[:2000]
-                                for entry in old_entries:
-                                    layer_stats['counted_verdicts'].discard(entry)
+                            self.skb_state[skb_addr]['has_rule_eval'] = True
 
                             if self.total_events <= 10:
-                                print(f"[SessionStats {self.session_id}] ✓ Verdict counted: {verdict_name} from {func_name} (no trace_type, deduplicated)")
+                                print(f"[SessionStats {self.session_id}] ✓ Verdict counted (rule_eval): {verdict_name} for skb={skb_addr}")
 
+                elif trace_type == "chain_exit":
+                    # Chain-level verdict: STOLEN
+                    if verdict_name == 'STOLEN':
+                        verdict_key = (skb_addr, verdict_name)
+                        if verdict_key not in self.seen_verdicts:
+                            self.seen_verdicts.add(verdict_key)
+                            self.packet_verdicts[verdict_name] += 1
+                            should_count = True
+
+                            if self.total_events <= 10:
+                                print(f"[SessionStats {self.session_id}] ✓ Verdict counted (chain_exit): {verdict_name} for skb={skb_addr}")
+
+                # Still update layer_stats for backward compatibility
                 if should_count:
                     layer_stats['verdict_breakdown'][verdict_name] += 1
+
+                # Memory cleanup for seen_verdicts
+                if len(self.seen_verdicts) > 10000:
+                    old_entries = list(self.seen_verdicts)[:2000]
+                    for entry in old_entries:
+                        self.seen_verdicts.discard(entry)
 
             # Track function
             if func_name:
@@ -2124,9 +2189,18 @@ class SessionStatsTracker:
     def get_stats(self) -> Dict:
         """Get current statistics"""
         with self.lock:
+            # PACKET-LEVEL VERDICT COUNTING: Handle nf_hook_slow without rule_eval → ACCEPT
+            for skb_addr, state in self.skb_state.items():
+                if state.get('saw_nf_hook_slow') and not state.get('has_rule_eval') and not state.get('accept_counted'):
+                    verdict_key = (skb_addr, 'ACCEPT')
+                    if verdict_key not in self.seen_verdicts:
+                        self.seen_verdicts.add(verdict_key)
+                        self.packet_verdicts['ACCEPT'] += 1
+                        state['accept_counted'] = True
+
             uptime = time.time() - self.start_time
             pps = self.total_events / uptime if uptime > 0 else 0
-            
+
             # Convert defaultdicts to regular dicts for JSON
             hooks_dict = {}
             for hook_name, hook_data in self.hooks.items():
@@ -2141,22 +2215,23 @@ class SessionStatsTracker:
                         'top_function_calls': layer_data['top_function_calls'],
                         'avg_latency_ms': layer_data['avg_latency_ms']
                     }
-                
+
                 hooks_dict[hook_name] = {
                     'packets_total': hook_data['packets_total'],
                     'packets_in': hook_data['packets_in'],
                     'packets_out': hook_data['packets_out'],
                     'layers': layers_dict
                 }
-            
+
             stats = {
                 'session_id': self.session_id,
                 'mode': self.mode,
-                'total_packets': self.total_packets,
+                'total_packets': len(self.seen_packets),  # CHANGED: Use packet-level count
                 'total_events': self.total_events,
                 'uptime_seconds': uptime,
                 'packets_per_second': pps,
-                'hooks': hooks_dict
+                'hooks': hooks_dict,
+                'total_verdicts': dict(self.packet_verdicts)  # CHANGED: Use packet-level verdicts
             }
 
             # Add multifunction-specific stats (aggregated only, no individual events)
@@ -2193,14 +2268,6 @@ class SessionStatsTracker:
                         pipeline_dict['name'] = pipeline_name
                         pipelines_data.append(pipeline_dict)
                 stats['pipelines'] = pipelines_data
-
-                # Calculate total verdict statistics across all netfilter nodes
-                total_verdicts = defaultdict(int)
-                for node_name, node_stats in self.nodes.items():
-                    if 'Netfilter' in node_name and node_stats.verdict_breakdown:
-                        for verdict, count in node_stats.verdict_breakdown.items():
-                            total_verdicts[verdict] += count
-                stats['total_verdicts'] = dict(total_verdicts)
 
                 # Top Latency Contributors (for latency hotspot panel)
                 latency_ranking = []
