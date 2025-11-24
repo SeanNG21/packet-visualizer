@@ -471,52 +471,41 @@ print(f"Sent {{len(packets)}} packets")
             return 0.0, 0.0
 
     def analyze_nft_tracer_results(self, session_id: str) -> Tuple[int, int, int]:
-        """Analyze NFT Tracer results"""
+        """Analyze NFT Tracer results from realtime stats API"""
         try:
-            # Get trace file
-            files_response = requests.get(
-                f"{self.nft_tracer_api}/files",
-                headers=self.get_auth_headers()
-            )
-            if files_response.status_code != 200:
-                return 0, 0, 0
-
-            files = files_response.json()
-
-            # Find latest file for this session
-            latest_file = None
-            for file in files:
-                if session_id in file.get('filename', ''):
-                    latest_file = file['filename']
-                    break
-
-            if not latest_file:
-                return 0, 0, 0
-
-            # Load trace data
-            trace_response = requests.get(
-                f"{self.nft_tracer_api}/traces/{latest_file}",
+            # Get realtime statistics from backend
+            stats_response = requests.get(
+                f"{self.nft_tracer_api}/realtime/stats",
                 headers=self.get_auth_headers()
             )
 
-            if trace_response.status_code != 200:
+            if stats_response.status_code != 200:
+                print(f"  ✗ Failed to get realtime stats (HTTP {stats_response.status_code})")
                 return 0, 0, 0
 
-            trace_data = trace_response.json()
+            stats = stats_response.json()
 
-            packets_detected = len(trace_data.get('packets', []))
-            drops_detected = sum(
-                1 for pkt in trace_data.get('packets', [])
-                if pkt.get('verdict') == 'drop'
-            )
+            # Extract total packets from stats
+            packets_detected = stats.get('total_packets', 0)
+
+            # Extract verdict counts from total_verdicts
+            total_verdicts = stats.get('total_verdicts', {})
+
+            # Count drops - handle both 'drop' and 'DROP' cases
+            drops_detected = total_verdicts.get('drop', 0) + total_verdicts.get('DROP', 0)
 
             # Calculate false positives (packets marked as drop but shouldn't be)
             false_positives = 0
+
+            print(f"  ↳ Realtime stats: {packets_detected} total packets, {drops_detected} drops")
+            print(f"  ↳ All verdicts: {total_verdicts}")
 
             return packets_detected, drops_detected, false_positives
 
         except Exception as e:
             print(f"  ✗ Error analyzing NFT Tracer results: {e}")
+            import traceback
+            traceback.print_exc()
             return 0, 0, 0
 
     def analyze_pwru_results(self, output_file: str) -> Tuple[int, int, int]:
