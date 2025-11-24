@@ -200,7 +200,7 @@ class RealtimePerformanceTester:
                 timeout=5
             )
 
-            if response.status_code != 200:
+            if response.status_code not in [200, 201]:
                 print(f"  ✗ Failed to start session: {response.text}")
                 return None
 
@@ -215,7 +215,7 @@ class RealtimePerformanceTester:
                 timeout=5
             )
 
-            if rt_response.status_code == 200:
+            if rt_response.status_code in [200, 201]:
                 print("  ✓ NFT Tracer real-time mode enabled")
                 return session_id
             else:

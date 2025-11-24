@@ -414,7 +414,7 @@ class PerformanceImpactTester:
                 timeout=5
             )
 
-            if response.status_code == 200:
+            if response.status_code in [200, 201]:
                 session_data = response.json()
                 print("  ✓ NFT Tracer started")
                 return session_data.get('session_id')

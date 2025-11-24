@@ -298,7 +298,7 @@ print(f"Sent {{len(packets)}} packets")
                 timeout=10
             )
 
-            if response.status_code == 200:
+            if response.status_code in [200, 201]:
                 session_data = response.json()
                 print(f"  ✓ NFT Tracer session started: {session_data.get('session_id')}")
                 return session_data.get('session_id')
