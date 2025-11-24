@@ -1433,11 +1433,38 @@ class RealtimeTracer:
                 print(f"[!] Stats broadcast error: {e}")
     
     def stop(self):
-        """Stop tracing"""
+        """Stop tracing and cleanup all resources"""
+        import gc
+
         self.running = False
+
+        # MEMORY LEAK FIX: Aggressive cleanup
+        print("[*] Stopping tracer and cleaning up memory...")
+
+        # Clear all stats before BPF cleanup
+        self.func_name_cache.clear()
+        self.stats.reset()
+
+        # Cleanup BPF resources
         if self.bpf:
-            self.bpf.cleanup()
-        print("[✓] Realtime tracer stopped")
+            try:
+                # Clear BPF maps before cleanup
+                for map_name in ['skb_info_map', 'depth_map', 'hook_map', 'hook_skb_map']:
+                    try:
+                        bpf_map = self.bpf.get_table(map_name)
+                        bpf_map.clear()
+                    except:
+                        pass
+
+                self.bpf.cleanup()
+                self.bpf = None
+            except Exception as e:
+                print(f"[!] BPF cleanup error: {e}")
+
+        # Force garbage collection to release memory
+        gc.collect()
+
+        print("[✓] Realtime tracer stopped and memory cleaned")
     
     def get_stats(self) -> Dict:
         """Get current statistics"""

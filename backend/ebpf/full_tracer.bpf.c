@@ -46,15 +46,17 @@ struct trace_event {
 };
 
 BPF_PERF_OUTPUT(events);
-BPF_HASH(skb_info_map, u64, struct trace_event, 10240);
-BPF_HASH(depth_map, u64, u8, 10240);
+// MEMORY OPTIMIZATION: Reduced map sizes for lower memory footprint
+// 2048 entries is sufficient for most scenarios (was 10240)
+BPF_HASH(skb_info_map, u64, struct trace_event, 2048);
+BPF_HASH(depth_map, u64, u8, 2048);
 struct hook_state {
     u8 hook;
     u8 pf;
 };
-BPF_HASH(hook_map, u64, struct hook_state, 10240);
+BPF_HASH(hook_map, u64, struct hook_state, 2048);
 // MEMORY LEAK FIX: Track skb_addr per thread to enable cleanup in kretprobe
-BPF_HASH(hook_skb_map, u64, u64, 10240);
+BPF_HASH(hook_skb_map, u64, u64, 2048);
 
 static __always_inline u32 decode_verdict(s32 raw_ret, u32 raw_u32)
 {
