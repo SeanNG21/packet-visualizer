@@ -925,30 +925,62 @@ class TraceSession:
         return True
 
     def stop(self) -> str:
+        import gc
+
         self.running = False
         self.end_time = datetime.now()
 
         if hasattr(self, 'thread') and self.thread:
             self.thread.join(timeout=2.0)
 
+        # MEMORY LEAK FIX: Clear all traces before export
         with self.lock:
-            for skb_addr, trace in self.packet_traces.items():
+            # Don't save all traces - limit to prevent memory bloat
+            for skb_addr, trace in list(self.packet_traces.items())[:1000]:
                 self._add_completed_trace(trace)
             self.packet_traces.clear()
 
         output_path = self._export_json()
 
+        # MEMORY LEAK FIX: Clear completed traces after export
+        with self.lock:
+            self.completed_traces.clear()
+            self.events_by_func.clear()
+            self.stats_by_direction_layer = {
+                'Inbound': defaultdict(int),
+                'Outbound': defaultdict(int)
+            }
+
         if self.bpf_nft:
             try:
+                # Clear BPF maps before cleanup
+                for map_name in ['skb_info_map', 'depth_map', 'hook_map', 'hook_skb_map']:
+                    try:
+                        bpf_map = self.bpf_nft.get_table(map_name)
+                        bpf_map.clear()
+                    except:
+                        pass
                 self.bpf_nft.cleanup()
+                self.bpf_nft = None
             except:
                 pass
 
         if hasattr(self, 'bpf_full') and self.bpf_full:
             try:
+                # Clear BPF maps before cleanup
+                for map_name in ['skb_info_map', 'depth_map', 'hook_map', 'hook_skb_map']:
+                    try:
+                        bpf_map = self.bpf_full.get_table(map_name)
+                        bpf_map.clear()
+                    except:
+                        pass
                 self.bpf_full.cleanup()
+                self.bpf_full = None
             except:
                 pass
+
+        # Force garbage collection
+        gc.collect()
 
         return output_path
 
