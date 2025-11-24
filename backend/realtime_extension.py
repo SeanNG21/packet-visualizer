@@ -743,6 +743,13 @@ class RealtimeStats:
                 # Add this SKB to the pipeline's unique set
                 pipeline_stats.unique_skbs.add(skb_addr)
 
+                # MEMORY LEAK FIX: Limit unique_skbs set size to prevent unbounded growth
+                # This is CRITICAL - without this, the set grows infinitely with high traffic
+                if len(pipeline_stats.unique_skbs) > 10000:
+                    # Convert to list, remove oldest 2000, convert back to set
+                    skb_list = list(pipeline_stats.unique_skbs)
+                    pipeline_stats.unique_skbs = set(skb_list[2000:])
+
     def process_event(self, event: PacketEvent):
         """Process a single packet event and update statistics"""
         with self._lock:
@@ -1684,6 +1691,13 @@ class SessionStatsTracker:
                 # Add this SKB to the pipeline's unique set
                 pipeline_stats.unique_skbs.add(skb_addr)
 
+                # MEMORY LEAK FIX: Limit unique_skbs set size to prevent unbounded growth
+                # This is CRITICAL - without this, the set grows infinitely with high traffic
+                if len(pipeline_stats.unique_skbs) > 10000:
+                    # Convert to list, remove oldest 2000, convert back to set
+                    skb_list = list(pipeline_stats.unique_skbs)
+                    pipeline_stats.unique_skbs = set(skb_list[2000:])
+
     def process_event(self, event: Dict):
         """Process a single event"""
         with self.lock:
@@ -1838,8 +1852,9 @@ class SessionStatsTracker:
                         latency_us = (timestamp - first_ts) * 1_000_000  # microseconds
                         self.skb_tracking[skb_addr]['last_node'] = pipeline_layer
 
-                    # Limit tracking to prevent memory bloat
-                    if len(self.skb_tracking) > 10000:
+                    # MEMORY LEAK FIX: More aggressive cleanup to prevent memory bloat
+                    # Reduced threshold from 10000 to 5000 for earlier cleanup
+                    if len(self.skb_tracking) > 5000:
                         # Remove oldest 1000 entries
                         oldest_keys = list(self.skb_tracking.keys())[:1000]
                         for key in oldest_keys:
@@ -1881,8 +1896,9 @@ class SessionStatsTracker:
                     # ENHANCED: Track pipeline membership (which pipelines this SKB has entered)
                     self._track_pipeline_membership(skb_addr, pipeline_layer)
 
-                    # Limit path history and cleanup old SKB tracking
-                    if len(self.skb_paths) > 10000:
+                    # MEMORY LEAK FIX: More aggressive cleanup to prevent memory bloat
+                    # Reduced threshold from 10000 to 5000 for earlier cleanup
+                    if len(self.skb_paths) > 5000:
                         oldest_keys = list(self.skb_paths.keys())[:1000]
                         for key in oldest_keys:
                             # Cleanup in-flight packets for stale SKBs
