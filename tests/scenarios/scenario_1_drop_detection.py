@@ -46,7 +46,7 @@ class DropDetectionTester:
     def __init__(self):
         self.results: List[TestResult] = []
         self.nft_tracer_api = "http://localhost:5000/api"
-        self.test_target = "192.168.100.1"  # Test target IP
+        self.test_target = "192.168.1.16"  # Test target IP (actual machine IP)
         self.test_port = 8888
 
         # Authentication
@@ -172,15 +172,15 @@ class DropDetectionTester:
 
     def setup_test_case_1_1(self):
         """Test Case 1.1: Drop by IP Source"""
-        print("\n[Test Case 1.1] Drop by IP Source (192.168.100.50)")
+        print("\n[Test Case 1.1] Drop by IP Source (192.168.1.50)")
 
-        # Add drop rule for specific source IP
+        # Add drop rule for specific source IP (spoofed IP in same subnet)
         subprocess.run([
             "sudo", "nft", "add", "rule", "inet", "filter", "input",
-            "ip", "saddr", "192.168.100.50", "counter", "drop"
+            "ip", "saddr", "192.168.1.50", "counter", "drop"
         ], check=True)
 
-        print("  ✓ Rule added: drop from 192.168.100.50")
+        print("  ✓ Rule added: drop from 192.168.1.50")
 
     def setup_test_case_1_2(self):
         """Test Case 1.2: Drop by Port"""
@@ -470,12 +470,53 @@ print(f"Sent {{len(packets)}} packets")
 
             return 0.0, 0.0
 
-    def analyze_nft_tracer_results(self, session_id: str) -> Tuple[int, int, int]:
-        """Analyze NFT Tracer results from realtime stats API"""
+    def analyze_nft_tracer_results(self, session_id: str, stats: Dict = None) -> Tuple[int, int, int]:
+        """Analyze NFT Tracer results using packet-level verdict counting
+
+        Args:
+            session_id: The session ID to analyze
+            stats: Session stats from stop_nft_tracer (contains total_verdicts)
+
+        Returns:
+            Tuple of (packets_detected, drops_detected, false_positives)
+        """
         try:
-            # Get realtime statistics from backend
-            stats_response = requests.get(
-                f"{self.nft_tracer_api}/realtime/stats",
+            # If stats provided, use packet-level total_verdicts
+            if stats:
+                # Use packet-level verdict counts from SessionStatsTracker
+                total_verdicts = stats.get('total_verdicts', {})
+                drops_detected = total_verdicts.get('DROP', 0)
+                packets_detected = stats.get('total_packets', 0)
+                false_positives = 0
+
+                print(f"  ↳ Session stats: total_packets={packets_detected}, "
+                      f"total_verdicts={total_verdicts}")
+
+                return packets_detected, drops_detected, false_positives
+
+            # Fallback: Try to get from trace file (old method, may not be accurate)
+            files_response = requests.get(
+                f"{self.nft_tracer_api}/files",
+                headers=self.get_auth_headers()
+            )
+            if files_response.status_code != 200:
+                return 0, 0, 0
+
+            files = files_response.json()
+
+            # Find latest file for this session
+            latest_file = None
+            for file in files.get('files', []):
+                if session_id in file.get('filename', ''):
+                    latest_file = file['filename']
+                    break
+
+            if not latest_file:
+                return 0, 0, 0
+
+            # Load trace data
+            trace_response = requests.get(
+                f"{self.nft_tracer_api}/traces/{latest_file}",
                 headers=self.get_auth_headers()
             )
 
@@ -483,16 +524,13 @@ print(f"Sent {{len(packets)}} packets")
                 print(f"  ✗ Failed to get realtime stats (HTTP {stats_response.status_code})")
                 return 0, 0, 0
 
-            stats = stats_response.json()
+            trace_data = trace_response.json()
 
-            # Extract total packets from stats
-            packets_detected = stats.get('total_packets', 0)
-
-            # Extract verdict counts from total_verdicts
-            total_verdicts = stats.get('total_verdicts', {})
-
-            # Count drops - handle both 'drop' and 'DROP' cases
-            drops_detected = total_verdicts.get('drop', 0) + total_verdicts.get('DROP', 0)
+            packets_detected = len(trace_data.get('packets', []))
+            drops_detected = sum(
+                1 for pkt in trace_data.get('packets', [])
+                if pkt.get('verdict') == 'drop'
+            )
 
             # Calculate false positives (packets marked as drop but shouldn't be)
             false_positives = 0
@@ -586,15 +624,15 @@ print(f"Sent {{len(packets)}} packets")
             cpu_after, _ = self.measure_system_resources()
             execution_time = time.time() - start_time
 
-            # Analyze results
+            # Analyze results (pass stats for packet-level verdict counting)
             packets_detected, drops_detected, false_positives = \
-                self.analyze_nft_tracer_results(session_id)
+                self.analyze_nft_tracer_results(session_id, stats)
 
-            # Calculate accuracy
-            if expected_drops > 0:
-                accuracy = (drops_detected / expected_drops) * 100
+            # Calculate accuracy based on packets_sent
+            if packets_sent > 0:
+                accuracy = (drops_detected / packets_sent) * 100.0
             else:
-                accuracy = 100.0 if drops_detected == 0 else 0.0
+                accuracy = 0.0
 
             # Store result
             result = TestResult(
@@ -650,7 +688,7 @@ print(f"Sent {{len(packets)}} packets")
         self.run_test_case(
             "TC1.1_Drop_By_IP",
             self.setup_test_case_1_1,
-            lambda: self.generate_traffic_hping3(100, src_ip="192.168.100.50"),
+            lambda: self.generate_traffic_hping3(100, src_ip="192.168.1.50"),
             expected_drops=100
         )
 
