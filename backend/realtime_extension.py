@@ -2021,21 +2021,26 @@ class SessionStatsTracker:
                     for key in oldest_keys:
                         del self.skb_state[key]
 
-            # Count verdict based on event_type (packet-level, deduplicated) via helper
+            # Count verdict based on *logical* event_type (packet-level, dedup) via helper
             if verdict != 255 and verdict_name != 'UNKNOWN' and skb_addr:
+                # Xác định đây có phải rule-level nft_immediate_eval không
+                is_rule_eval = (trace_type == 'rule_eval' and func_name == 'nft_immediate_eval')
+
+                # Map sang event_type numeric cho helper (giống realtime)
+                logical_event_type = EVENT_TYPE_NFT_RULE if is_rule_eval else EVENT_TYPE_FUNCTION_CALL
+
                 # 1) Packet-level verdicts dùng helper chung
                 self.count_packet_verdict(
                     skb_addr=skb_addr,
                     verdict_name=verdict_name,
-                    event_type=event.get('event_type', 0),
+                    event_type=logical_event_type,
                     func_name=func_name or "",
                     trace_type=trace_type,
                 )
 
-                # 2) Layer-level breakdown (for backward compatibility with layer stats)
-                # Only count if verdict was actually counted at packet level
-                event_type = event.get('event_type', 0)
-                if event_type == EVENT_TYPE_NFT_RULE and func_name == "nft_immediate_eval":
+                # 2) Layer-level breakdown: nếu là rule_eval thì đếm mọi verdict,
+                #    còn lại chỉ đếm ACCEPT (giữ behavior cũ)
+                if is_rule_eval:
                     layer_stats['verdict_breakdown'][verdict_name] += 1
                 elif verdict_name == 'ACCEPT':
                     layer_stats['verdict_breakdown'][verdict_name] += 1
@@ -2112,11 +2117,9 @@ class SessionStatsTracker:
                             del self.skb_tracking[key]
 
                 # Add event to node
-                # SYNCHRONIZED with RealtimeStats: Only pass verdict from EVENT_TYPE_NFT_RULE + nft_immediate_eval
-                # This is the definitive verdict source and prevents double-counting
-                event_type = event.get('event_type', 0)
+                # CHỈ pass verdict nếu là rule-level nft_immediate_eval (để tránh double-count)
                 verdict_to_count = None
-                if event_type == EVENT_TYPE_NFT_RULE and func_name == "nft_immediate_eval":
+                if trace_type == 'rule_eval' and func_name == 'nft_immediate_eval':
                     verdict_to_count = verdict_name
 
                 node.add_event(
