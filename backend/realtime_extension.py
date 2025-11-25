@@ -2023,8 +2023,8 @@ class SessionStatsTracker:
 
             # Count verdict based on *logical* event_type (packet-level, dedup) via helper
             if verdict != 255 and verdict_name != 'UNKNOWN' and skb_addr:
-                # Xác định đây có phải rule-level nft_immediate_eval không
-                is_rule_eval = (trace_type == 'rule_eval' and func_name == 'nft_immediate_eval')
+                # Coi mọi NFT event có trace_type == "rule_eval" là rule-level verdict
+                is_rule_eval = (trace_type == 'rule_eval')
 
                 # Map sang event_type numeric cho helper (giống realtime)
                 logical_event_type = EVENT_TYPE_NFT_RULE if is_rule_eval else EVENT_TYPE_FUNCTION_CALL
@@ -2117,9 +2117,9 @@ class SessionStatsTracker:
                             del self.skb_tracking[key]
 
                 # Add event to node
-                # CHỈ pass verdict nếu là rule-level nft_immediate_eval (để tránh double-count)
+                # CHỈ pass verdict nếu là rule-level (trace_type == 'rule_eval') để tránh double-count
                 verdict_to_count = None
-                if trace_type == 'rule_eval' and func_name == 'nft_immediate_eval':
+                if trace_type == 'rule_eval':
                     verdict_to_count = verdict_name
 
                 node.add_event(
