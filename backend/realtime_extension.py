@@ -84,18 +84,20 @@ HOOK_LAYER_MAP = {
 
 LAYER_ORDER = ["Ingress", "L2", "IP", "Firewall", "Socket", "Egress"]
 
+# Verdict constants matching kernel NF_* values
+# NF_DROP=0, NF_ACCEPT=1, NF_STOLEN=2, NF_QUEUE=3, NF_REPEAT=4, NF_STOP=5
 VERDICT_MAP = {
-    0: "ACCEPT",
-    1: "DROP",
-    2: "STOLEN",
-    3: "QUEUE",
-    4: "REPEAT",
-    5: "STOP",
-    10: "DROP",
-    11: "STOLEN",
-    12: "QUEUE",
-    13: "REPEAT",
-    14: "STOP",
+    0: "DROP",      # NF_DROP
+    1: "ACCEPT",    # NF_ACCEPT
+    2: "STOLEN",    # NF_STOLEN
+    3: "QUEUE",     # NF_QUEUE
+    4: "REPEAT",    # NF_REPEAT
+    5: "STOP",      # NF_STOP
+    10: "DROP",     # -NF_DROP
+    11: "STOLEN",   # -NF_STOLEN
+    12: "QUEUE",    # -NF_QUEUE
+    13: "REPEAT",   # -NF_REPEAT
+    14: "STOP",     # -NF_STOP
     255: "UNKNOWN"
 }
 
@@ -107,6 +109,12 @@ ERROR_MAP = {
     4: "QUEUE_OVERFLOW",
     5: "TTL_EXPIRED"
 }
+
+# Event type constants matching BPF definitions in ebpf/full_tracer.bpf.c
+EVENT_TYPE_FUNCTION_CALL = 0
+EVENT_TYPE_NFT_CHAIN     = 1
+EVENT_TYPE_NFT_RULE      = 2
+EVENT_TYPE_NF_VERDICT    = 3
 
 PROTO_MAP = {
     1: "ICMP",
@@ -643,7 +651,7 @@ class RealtimeStats:
         self.packet_verdicts = defaultdict(int)  # verdict_name -> count (packet-level)
         self.seen_verdicts = set()  # (skb_addr, verdict_name) - deduplicate verdicts per packet
         self.seen_packets = set()  # unique skb_addr
-        self.skb_state = {}  # skb_addr -> {'saw_nf_hook_slow': bool, 'has_rule_eval': bool, 'accept_counted': bool}
+        self.skb_state = {}  # skb_addr -> {'saw_nf_hook_slow': bool, 'has_rule_eval': bool (EVENT_TYPE_NFT_RULE+nft_immediate_eval), 'accept_counted': bool}
 
         # NEW: Pipeline stats for Inbound/Outbound visualization
         self.stats_by_direction_layer = {
@@ -846,7 +854,7 @@ class RealtimeStats:
                 if event.skb_addr not in self.skb_state:
                     self.skb_state[event.skb_addr] = {
                         'saw_nf_hook_slow': False,
-                        'has_rule_eval': False,  # CHANGED: synchronized with SessionStatsTracker
+                        'has_rule_eval': False,  # True when EVENT_TYPE_NFT_RULE + nft_immediate_eval seen
                         'accept_counted': False
                     }
 
@@ -860,23 +868,26 @@ class RealtimeStats:
                     for key in oldest_keys:
                         del self.skb_state[key]
 
-            # Count verdict based on trace_type (packet-level, deduplicated) - FULLY SYNCHRONIZED WITH SessionStatsTracker
-            # NO FALLBACK - only count when trace_type is explicitly provided
+            # Count verdict based on event_type (packet-level, deduplicated)
+            # NEW LOGIC: Use event_type instead of trace_type
+            # - EVENT_TYPE_NFT_RULE (2) + nft_immediate_eval: count ALL verdicts (DROP, ACCEPT, QUEUE, etc.)
+            # - Other event types: only count ACCEPT
             if event.verdict_name and event.verdict_name != 'UNKNOWN' and event.skb_addr:
-                trace_type = event.trace_type  # Get trace_type from event
+                event_type = event.event_type  # Get event_type from event
 
-                if trace_type == "rule_eval":
-                    # Rule-level verdicts: DROP, ACCEPT, JUMP, GOTO, CONTINUE, QUEUE, RETURN
-                    if event.verdict_name in ['DROP', 'ACCEPT', 'JUMP', 'GOTO', 'CONTINUE', 'QUEUE', 'RETURN']:
-                        verdict_key = (event.skb_addr, event.verdict_name)
-                        if verdict_key not in self.seen_verdicts:
-                            self.seen_verdicts.add(verdict_key)
-                            self.packet_verdicts[event.verdict_name] += 1
-                            self.skb_state[event.skb_addr]['has_rule_eval'] = True
+                # EVENT_TYPE_NFT_RULE + nft_immediate_eval → count all verdicts
+                if event_type == EVENT_TYPE_NFT_RULE and event.function == "nft_immediate_eval":
+                    # This is the ONLY source for non-ACCEPT verdicts (DROP, QUEUE, etc.)
+                    # Count all verdicts from nft_immediate_eval: DROP, ACCEPT, QUEUE, REPEAT, STOP, etc.
+                    verdict_key = (event.skb_addr, event.verdict_name)
+                    if verdict_key not in self.seen_verdicts:
+                        self.seen_verdicts.add(verdict_key)
+                        self.packet_verdicts[event.verdict_name] += 1
+                        self.skb_state[event.skb_addr]['has_rule_eval'] = True
 
-                elif trace_type == "chain_exit":
-                    # Chain-level verdict: STOLEN
-                    if event.verdict_name == 'STOLEN':
+                # Other event types → only count ACCEPT
+                else:
+                    if event.verdict_name == 'ACCEPT':
                         verdict_key = (event.skb_addr, event.verdict_name)
                         if verdict_key not in self.seen_verdicts:
                             self.seen_verdicts.add(verdict_key)
@@ -888,10 +899,11 @@ class RealtimeStats:
                     for entry in old_entries:
                         self.seen_verdicts.discard(entry)
 
-            # For NodeStats: Only pass verdict if trace_type == "chain_exit"
-            # This prevents double-counting verdicts from rule_eval and hook_exit events
-            # SYNCHRONIZED with SessionStatsTracker logic
-            verdict_to_count = event.verdict_name if event.trace_type == "chain_exit" else None
+            # For NodeStats: Only pass verdict from EVENT_TYPE_NFT_RULE + nft_immediate_eval
+            # This is the definitive verdict source and prevents double-counting
+            verdict_to_count = None
+            if event.event_type == EVENT_TYPE_NFT_RULE and event.function == "nft_immediate_eval":
+                verdict_to_count = event.verdict_name
 
             # Add event to node (only pass filtered verdict)
             node.add_event(
@@ -1764,7 +1776,7 @@ class SessionStatsTracker:
         self.packet_verdicts = defaultdict(int)  # verdict_name -> count (packet-level)
         self.seen_verdicts = set()  # (skb_addr, verdict_name) - deduplicate verdicts per packet
         self.seen_packets = set()  # unique skb_addr
-        self.skb_state = {}  # skb_addr -> {'saw_nf_hook_slow': bool, 'has_rule_eval': bool, 'accept_counted': bool}
+        self.skb_state = {}  # skb_addr -> {'saw_nf_hook_slow': bool, 'has_rule_eval': bool (EVENT_TYPE_NFT_RULE+nft_immediate_eval), 'accept_counted': bool}
 
         # Hook-based stats: hook_name -> HookStats
         self.hooks = defaultdict(lambda: {
