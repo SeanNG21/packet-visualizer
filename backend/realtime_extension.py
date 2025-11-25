@@ -1795,6 +1795,10 @@ class SessionStatsTracker:
         self.seen_packets = set()  # unique skb_addr
         self.skb_state = {}  # skb_addr -> {'saw_nf_hook_slow': bool, 'has_rule_eval': bool (EVENT_TYPE_NFT_RULE+nft_immediate_eval), 'accept_counted': bool}
 
+        # Dedupe verdict cho layer / node (per packet)
+        self.seen_layer_verdicts = set()  # (skb_addr, hook_name, layer_name, verdict)
+        self.seen_node_verdicts = set()   # (skb_addr, node_name, verdict)
+
         # Hook-based stats: hook_name -> HookStats
         self.hooks = defaultdict(lambda: {
             'packets_total': 0,
@@ -2032,7 +2036,7 @@ class SessionStatsTracker:
             # Count verdict based on *logical* event_type (packet-level, dedup) via helper
             if verdict != 255 and verdict_name != 'UNKNOWN' and skb_addr:
                 # --- 1) Packet-level verdicts (total_verdicts) ---
-                # Vẫn dùng trace_type để tương thích log cũ, như hiện tại
+                # Vẫn dùng trace_type để tương thích log cũ
                 is_rule_eval_packet = (trace_type == 'rule_eval')
                 logical_event_type = (
                     EVENT_TYPE_NFT_RULE if is_rule_eval_packet else EVENT_TYPE_FUNCTION_CALL
@@ -2046,17 +2050,20 @@ class SessionStatsTracker:
                     trace_type=trace_type,
                 )
 
-                # --- 2) Layer-level & node-level: bám theo event_type numeric ---
-                is_rule_eval_node = (event_type_num == EVENT_TYPE_NFT_RULE)
+                # --- 2) Layer-level breakdown: dùng trace_type + dedupe theo packet ---
+                is_rule_eval_layer = (trace_type == 'rule_eval')
 
-                # Layer-level breakdown: nếu là rule-level (NFT_RULE) thì đếm mọi verdict,
-                # còn lại chỉ đếm ACCEPT (giữ behavior cũ)
-                if is_rule_eval_node:
-                    layer_stats['verdict_breakdown'][verdict_name] += 1
+                if is_rule_eval_layer:
+                    # Mỗi (skb, hook, layer, verdict) chỉ tính 1 lần
+                    layer_key = (skb_addr, hook_name, layer_name, verdict_name)
+                    if layer_key not in self.seen_layer_verdicts:
+                        self.seen_layer_verdicts.add(layer_key)
+                        layer_stats['verdict_breakdown'][verdict_name] += 1
                 elif verdict_name == 'ACCEPT':
+                    # Giữ behavior cũ: ACCEPT vẫn cộng dù không phải rule_eval
                     layer_stats['verdict_breakdown'][verdict_name] += 1
 
-                # Memory cleanup for seen_verdicts
+                # Memory cleanup cho seen_verdicts (giữ nguyên phần dưới)
                 if len(self.seen_verdicts) > 10000:
                     old_entries = list(self.seen_verdicts)[:2000]
                     for entry in old_entries:
@@ -2133,10 +2140,13 @@ class SessionStatsTracker:
                             del self.skb_tracking[key]
 
                 # Add event to node
-                # CHỈ pass verdict nếu là rule-level (EVENT_TYPE_NFT_RULE) để tránh double-count
+                # Dựa trên trace_type == 'rule_eval' nhưng dedupe theo (skb, node, verdict)
                 verdict_to_count = None
-                if event_type_num == EVENT_TYPE_NFT_RULE:
-                    verdict_to_count = verdict_name
+                if verdict_name != 'UNKNOWN' and skb_addr and trace_type == 'rule_eval':
+                    node_key = (skb_addr, pipeline_layer, verdict_name)
+                    if node_key not in self.seen_node_verdicts:
+                        self.seen_node_verdicts.add(node_key)
+                        verdict_to_count = verdict_name
 
                 node.add_event(
                     skb_addr=skb_addr,
