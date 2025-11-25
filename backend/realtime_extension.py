@@ -1958,11 +1958,8 @@ class SessionStatsTracker:
 
             is_multifunction = (raw_event_type == 'multifunction')
 
-            # event_type dạng số (0..3) cho full-mode, mặc định FUNCTION_CALL
-            if isinstance(raw_event_type, int):
-                event_type_num = raw_event_type
-            else:
-                event_type_num = EVENT_TYPE_FUNCTION_CALL
+            # event_type có thể là string ("multifunction") hoặc số (0,1,2,3...)
+            event_type_num = raw_event_type if isinstance(raw_event_type, int) else None
 
             # Extract event info
             hook_num = event.get('hook', 255)
@@ -2034,13 +2031,13 @@ class SessionStatsTracker:
 
             # Count verdict based on *logical* event_type (packet-level, dedup) via helper
             if verdict != 255 and verdict_name != 'UNKNOWN' and skb_addr:
-                # Coi mọi NFT event có trace_type == "rule_eval" là rule-level verdict
-                is_rule_eval = (trace_type == 'rule_eval')
+                # --- 1) Packet-level verdicts (total_verdicts) ---
+                # Vẫn dùng trace_type để tương thích log cũ, như hiện tại
+                is_rule_eval_packet = (trace_type == 'rule_eval')
+                logical_event_type = (
+                    EVENT_TYPE_NFT_RULE if is_rule_eval_packet else EVENT_TYPE_FUNCTION_CALL
+                )
 
-                # Nếu rule_eval → coi như EVENT_TYPE_NFT_RULE, còn lại giữ nguyên event_type_num
-                logical_event_type = EVENT_TYPE_NFT_RULE if is_rule_eval else event_type_num
-
-                # 1) Packet-level verdicts dùng helper chung
                 self.count_packet_verdict(
                     skb_addr=skb_addr,
                     verdict_name=verdict_name,
@@ -2049,9 +2046,12 @@ class SessionStatsTracker:
                     trace_type=trace_type,
                 )
 
-                # 2) Layer-level breakdown: nếu là rule_eval thì đếm mọi verdict,
-                #    còn lại chỉ đếm ACCEPT (giữ behavior cũ)
-                if is_rule_eval:
+                # --- 2) Layer-level & node-level: bám theo event_type numeric ---
+                is_rule_eval_node = (event_type_num == EVENT_TYPE_NFT_RULE)
+
+                # Layer-level breakdown: nếu là rule-level (NFT_RULE) thì đếm mọi verdict,
+                # còn lại chỉ đếm ACCEPT (giữ behavior cũ)
+                if is_rule_eval_node:
                     layer_stats['verdict_breakdown'][verdict_name] += 1
                 elif verdict_name == 'ACCEPT':
                     layer_stats['verdict_breakdown'][verdict_name] += 1
@@ -2133,9 +2133,9 @@ class SessionStatsTracker:
                             del self.skb_tracking[key]
 
                 # Add event to node
-                # CHỈ pass verdict nếu là rule-level (trace_type == 'rule_eval') để tránh double-count
+                # CHỈ pass verdict nếu là rule-level (EVENT_TYPE_NFT_RULE) để tránh double-count
                 verdict_to_count = None
-                if trace_type == 'rule_eval':
+                if event_type_num == EVENT_TYPE_NFT_RULE:
                     verdict_to_count = verdict_name
 
                 node.add_event(
