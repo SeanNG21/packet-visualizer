@@ -86,6 +86,7 @@ LAYER_ORDER = ["Ingress", "L2", "IP", "Firewall", "Socket", "Egress"]
 
 # Verdict constants matching kernel NF_* values
 # NF_DROP=0, NF_ACCEPT=1, NF_STOLEN=2, NF_QUEUE=3, NF_REPEAT=4, NF_STOP=5
+# NFT_* values: CONTINUE=10, RETURN=11, JUMP=12, GOTO=13, BREAK=14
 VERDICT_MAP = {
     0: "DROP",      # NF_DROP
     1: "ACCEPT",    # NF_ACCEPT
@@ -93,11 +94,11 @@ VERDICT_MAP = {
     3: "QUEUE",     # NF_QUEUE
     4: "REPEAT",    # NF_REPEAT
     5: "STOP",      # NF_STOP
-    10: "DROP",     # -NF_DROP
-    11: "STOLEN",   # -NF_STOLEN
-    12: "QUEUE",    # -NF_QUEUE
-    13: "REPEAT",   # -NF_REPEAT
-    14: "STOP",     # -NF_STOP
+    10: "CONTINUE", # NFT_CONTINUE
+    11: "RETURN",   # NFT_RETURN
+    12: "JUMP",     # NFT_JUMP
+    13: "GOTO",     # NFT_GOTO
+    14: "BREAK",    # NFT_BREAK
     255: "UNKNOWN"
 }
 
@@ -721,8 +722,8 @@ class RealtimeStats:
         Đếm verdict ở mức packet (packet-level), với dedupe theo (skb_addr, verdict_name).
 
         Logic chuẩn:
-        - Nếu event_type == EVENT_TYPE_NFT_RULE và func_name == "nft_immediate_eval":
-            -> Đếm tất cả verdict_name (DROP, ACCEPT, QUEUE, ...)
+        - Nếu event_type == EVENT_TYPE_NFT_RULE:
+            -> Đếm tất cả verdict_name (DROP, ACCEPT, QUEUE, CONTINUE, JUMP, GOTO, ...)
             -> Mỗi (skb_addr, verdict_name) chỉ đếm một lần.
             -> Đánh dấu self.skb_state[skb_addr]['has_rule_eval'] = True
 
@@ -740,8 +741,9 @@ class RealtimeStats:
                 'accept_counted': False,
             }
 
-        # Case 1: nft_immediate_eval (rule-level)
-        if event_type == EVENT_TYPE_NFT_RULE and func_name == "nft_immediate_eval":
+        # Case 1: Rule-level NFT verdicts (EVENT_TYPE_NFT_RULE)
+        # Đếm mọi verdict từ rule-level NFT, không phụ thuộc func_name
+        if event_type == EVENT_TYPE_NFT_RULE:
             key = (skb_addr, verdict_name)
             if key not in self.seen_verdicts:
                 self.seen_verdicts.add(key)
@@ -936,9 +938,9 @@ class RealtimeStats:
                 first_ts = self.skb_tracking[event.skb_addr]['first_ts']
                 latency_us = (event.timestamp - first_ts) * 1_000_000
 
-            # Chỉ pass verdict xuống NodeStats nếu là EVENT_TYPE_NFT_RULE + nft_immediate_eval
+            # Chỉ pass verdict xuống NodeStats nếu là rule-level (EVENT_TYPE_NFT_RULE) để tránh double-count
             verdict_to_count = None
-            if event.event_type == EVENT_TYPE_NFT_RULE and event.function == "nft_immediate_eval":
+            if event.event_type == EVENT_TYPE_NFT_RULE:
                 verdict_to_count = event.verdict_name
 
             node.add_event(
@@ -1884,8 +1886,8 @@ class SessionStatsTracker:
         Đếm verdict ở mức packet (packet-level), với dedupe theo (skb_addr, verdict_name).
 
         Logic chuẩn:
-        - Nếu event_type == EVENT_TYPE_NFT_RULE và func_name == "nft_immediate_eval":
-            -> Đếm tất cả verdict_name (DROP, ACCEPT, QUEUE, ...)
+        - Nếu event_type == EVENT_TYPE_NFT_RULE:
+            -> Đếm tất cả verdict_name (DROP, ACCEPT, QUEUE, CONTINUE, JUMP, GOTO, ...)
             -> Mỗi (skb_addr, verdict_name) chỉ đếm một lần.
             -> Đánh dấu self.skb_state[skb_addr]['has_rule_eval'] = True
 
@@ -1903,8 +1905,9 @@ class SessionStatsTracker:
                 'accept_counted': False,
             }
 
-        # Case 1: nft_immediate_eval (rule-level)
-        if event_type == EVENT_TYPE_NFT_RULE and func_name == "nft_immediate_eval":
+        # Case 1: Rule-level NFT verdicts (EVENT_TYPE_NFT_RULE)
+        # Đếm mọi verdict từ rule-level NFT, không phụ thuộc func_name
+        if event_type == EVENT_TYPE_NFT_RULE:
             key = (skb_addr, verdict_name)
             if key not in self.seen_verdicts:
                 self.seen_verdicts.add(key)
