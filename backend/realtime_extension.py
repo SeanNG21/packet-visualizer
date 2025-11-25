@@ -822,90 +822,88 @@ class RealtimeStats:
     def process_event(self, event: PacketEvent):
         """Process a single packet event and update statistics"""
         with self._lock:
+            # ===== 1. Đếm verdict ở mức packet (dùng cho /api/realtime/stats.total_verdicts) =====
+            if event.skb_addr:
+                # Track unique packets
+                self.seen_packets.add(event.skb_addr)
+
+                # Trạng thái per-skb
+                if event.skb_addr not in self.skb_state:
+                    self.skb_state[event.skb_addr] = {
+                        'saw_nf_hook_slow': False,
+                        'has_rule_eval': False,   # thấy EVENT_TYPE_NFT_RULE + nft_immediate_eval
+                        'accept_counted': False,
+                    }
+
+                # Ghi nhận là packet này đi qua nf_hook_slow
+                if event.function and 'nf_hook_slow' in event.function:
+                    self.skb_state[event.skb_addr]['saw_nf_hook_slow'] = True
+
+                # GC cho skb_state
+                if len(self.skb_state) > 10000:
+                    oldest = list(self.skb_state.keys())[:2000]
+                    for k in oldest:
+                        del self.skb_state[k]
+
+            # Đếm verdict (unified logic)
+            if event.verdict_name and event.verdict_name != 'UNKNOWN' and event.skb_addr:
+                event_type = event.event_type
+
+                # 1) EVENT_TYPE_NFT_RULE + nft_immediate_eval -> đếm TẤT CẢ verdict (DROP/ACCEPT/QUEUE/…)
+                if event_type == EVENT_TYPE_NFT_RULE and event.function == "nft_immediate_eval":
+                    key = (event.skb_addr, event.verdict_name)
+                    if key not in self.seen_verdicts:
+                        self.seen_verdicts.add(key)
+                        self.packet_verdicts[event.verdict_name] += 1
+                        self.skb_state[event.skb_addr]['has_rule_eval'] = True
+
+                # 2) Các event khác (NF_VERDICT, chain, …) -> chỉ đếm ACCEPT
+                else:
+                    if event.verdict_name == 'ACCEPT':
+                        key = (event.skb_addr, 'ACCEPT')
+                        if key not in self.seen_verdicts:
+                            self.seen_verdicts.add(key)
+                            self.packet_verdicts['ACCEPT'] += 1
+
+                # GC cho seen_verdicts
+                if len(self.seen_verdicts) > 10000:
+                    oldest = list(self.seen_verdicts)[:2000]
+                    for k in oldest:
+                        self.seen_verdicts.discard(k)
+
+            # ===== 2. NF_VERDICT chỉ dùng để đếm verdict, KHÔNG đưa vào pipeline graph =====
+            if event.event_type == EVENT_TYPE_NF_VERDICT:
+                # ở đây ta đã đếm verdict ở trên rồi, nên return luôn
+                return
+
+            # ===== 3. Phần còn lại: cập nhật hook/layer, nodes, edges, pipelines =====
             hook_name = event.hook_name
             layer_name = event.layer
 
-            # Allow all valid hooks and layers - don't filter too strictly
-            # This ensures we capture all hooks: PRE_ROUTING, LOCAL_IN, FORWARD, LOCAL_OUT, POST_ROUTING
+            # Nếu hook UNKNOWN thì bỏ qua (nft_immediate_eval & nft_do_chain đều có hook)
             if hook_name == "UNKNOWN" or not layer_name:
                 return
 
-            # NEW: Track pipeline stats for Inbound/Outbound using new mapping
-            hook = event.hook if event.hook != 255 else 0  # Default to PREROUTING if unknown
+            # --- Detect direction + map sang node pipeline ---
+            hook = event.hook if event.hook != 255 else 0
             direction = self._detect_direction(hook_name, layer_name, event.function or '', hook)
             pipeline_layer = self._map_to_pipeline_layer(layer_name, event.function or '', hook)
             self.stats_by_direction_layer[direction][pipeline_layer] += 1
 
-            # ENHANCED: Track detailed node statistics
+            # --- NodeStats cho node này ---
             node = self.get_node(pipeline_layer)
 
-            # Calculate latency in microseconds
+            # Latency (µs) kể từ lần đầu thấy skb
             latency_us = 0.0
             if event.skb_addr and event.skb_addr in self.skb_tracking:
                 first_ts = self.skb_tracking[event.skb_addr]['first_ts']
-                latency_us = (event.timestamp - first_ts) * 1_000_000  # convert to microseconds
+                latency_us = (event.timestamp - first_ts) * 1_000_000
 
-            # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic synchronized with SessionStatsTracker)
-            # Track unique packets
-            if event.skb_addr:
-                self.seen_packets.add(event.skb_addr)
-
-                # Track packet state
-                if event.skb_addr not in self.skb_state:
-                    self.skb_state[event.skb_addr] = {
-                        'saw_nf_hook_slow': False,
-                        'has_rule_eval': False,  # True when EVENT_TYPE_NFT_RULE + nft_immediate_eval seen
-                        'accept_counted': False
-                    }
-
-                # Track nf_hook_slow
-                if event.function and 'nf_hook_slow' in event.function:
-                    self.skb_state[event.skb_addr]['saw_nf_hook_slow'] = True
-
-                # Memory cleanup for skb_state
-                if len(self.skb_state) > 10000:
-                    oldest_keys = list(self.skb_state.keys())[:2000]
-                    for key in oldest_keys:
-                        del self.skb_state[key]
-
-            # Count verdict based on event_type (packet-level, deduplicated)
-            # NEW LOGIC: Use event_type instead of trace_type
-            # - EVENT_TYPE_NFT_RULE (2) + nft_immediate_eval: count ALL verdicts (DROP, ACCEPT, QUEUE, etc.)
-            # - Other event types: only count ACCEPT
-            if event.verdict_name and event.verdict_name != 'UNKNOWN' and event.skb_addr:
-                event_type = event.event_type  # Get event_type from event
-
-                # EVENT_TYPE_NFT_RULE + nft_immediate_eval → count all verdicts
-                if event_type == EVENT_TYPE_NFT_RULE and event.function == "nft_immediate_eval":
-                    # This is the ONLY source for non-ACCEPT verdicts (DROP, QUEUE, etc.)
-                    # Count all verdicts from nft_immediate_eval: DROP, ACCEPT, QUEUE, REPEAT, STOP, etc.
-                    verdict_key = (event.skb_addr, event.verdict_name)
-                    if verdict_key not in self.seen_verdicts:
-                        self.seen_verdicts.add(verdict_key)
-                        self.packet_verdicts[event.verdict_name] += 1
-                        self.skb_state[event.skb_addr]['has_rule_eval'] = True
-
-                # Other event types → only count ACCEPT
-                else:
-                    if event.verdict_name == 'ACCEPT':
-                        verdict_key = (event.skb_addr, event.verdict_name)
-                        if verdict_key not in self.seen_verdicts:
-                            self.seen_verdicts.add(verdict_key)
-                            self.packet_verdicts[event.verdict_name] += 1
-
-                # Memory cleanup for seen_verdicts
-                if len(self.seen_verdicts) > 10000:
-                    old_entries = list(self.seen_verdicts)[:2000]
-                    for entry in old_entries:
-                        self.seen_verdicts.discard(entry)
-
-            # For NodeStats: Only pass verdict from EVENT_TYPE_NFT_RULE + nft_immediate_eval
-            # This is the definitive verdict source and prevents double-counting
+            # Chỉ pass verdict xuống NodeStats nếu là EVENT_TYPE_NFT_RULE + nft_immediate_eval
             verdict_to_count = None
             if event.event_type == EVENT_TYPE_NFT_RULE and event.function == "nft_immediate_eval":
                 verdict_to_count = event.verdict_name
 
-            # Add event to node (only pass filtered verdict)
             node.add_event(
                 skb_addr=event.skb_addr or '',
                 latency_us=latency_us,
@@ -914,98 +912,78 @@ class RealtimeStats:
                 error=(event.error_code > 0)
             )
 
-            # Track edges (transitions between nodes) and in-flight packets
+            # --- Track path, edges, pipeline membership ---
             if event.skb_addr:
                 if event.skb_addr not in self.skb_paths:
                     self.skb_paths[event.skb_addr] = []
 
-                # If there's a previous node, create an edge and update in-flight tracking
                 if self.skb_paths[event.skb_addr]:
-                    prev_node = self.skb_paths[event.skb_addr][-1]
-                    if prev_node != pipeline_layer:  # Avoid self-loops
-                        self.add_edge(prev_node, pipeline_layer)
-                        # Remove from previous node's in-flight set
-                        prev_node_stats = self.get_node(prev_node)
-                        prev_node_stats.in_flight_packets.discard(event.skb_addr)
+                    prev = self.skb_paths[event.skb_addr][-1]
+                    if prev != pipeline_layer:
+                        self.add_edge(prev, pipeline_layer)
+                        self.get_node(prev).in_flight_packets.discard(event.skb_addr)
 
-                # Add packet to current node's in-flight set
                 node.in_flight_packets.add(event.skb_addr)
-
-                # Add current node to path
                 self.skb_paths[event.skb_addr].append(pipeline_layer)
-
-                # ENHANCED: Track pipeline membership (which pipelines this SKB has entered)
                 self._track_pipeline_membership(event.skb_addr, pipeline_layer)
 
-                # MEMORY LEAK FIX: More aggressive cleanup to prevent memory bloat
-                # Reduced threshold from 10000 to 5000 for earlier cleanup
                 if len(self.skb_paths) > 5000:
-                    oldest_keys = list(self.skb_paths.keys())[:1000]
-                    for key in oldest_keys:
-                        # Cleanup in-flight packets for stale SKBs
-                        for node_stats in self.nodes.values():
-                            node_stats.in_flight_packets.discard(key)
-                        del self.skb_paths[key]
-            
-            # Accept event even if layer not in strict map - this helps capture more data
-            # We'll validate layer presence in HOOK_LAYER_MAP but still process
-            expected_layers = HOOK_LAYER_MAP.get(hook_name, [])
-            if expected_layers and layer_name not in expected_layers:
-                # Layer exists but not expected for this hook - still process but mark as unexpected
-                pass  # Continue processing anyway
-            
+                    oldest = list(self.skb_paths.keys())[:1000]
+                    for k in oldest:
+                        for ns in self.nodes.values():
+                            ns.in_flight_packets.discard(k)
+                        del self.skb_paths[k]
+
+            # --- HookStats / LayerStats cũ (phần dưới giữ nguyên như code của cậu) ---
             hook_stats = self.get_hook(hook_name)
             hook_stats.packets_total += 1
             self.total_packets += 1
-            
+
             layer_stats = hook_stats.get_layer(layer_name)
             layer_stats.packets_in += 1
-            
+
             if layer_stats.first_ts is None:
                 layer_stats.first_ts = event.timestamp
             layer_stats.last_ts = event.timestamp
-            
+
             if event.verdict_name:
                 layer_stats.verdict_breakdown[event.verdict_name] += 1
-                
                 if event.verdict_name == "DROP":
                     layer_stats.drops += 1
                 elif event.verdict_name == "ACCEPT":
                     layer_stats.accepts += 1
                     layer_stats.packets_out += 1
-            
+
             if event.error_code > 0:
                 layer_stats.errors += 1
                 layer_stats.error_breakdown[event.error_name] += 1
-            
+
             if event.function:
                 layer_stats.function_calls[event.function] += 1
-            
+
             if event.skb_addr:
                 if event.skb_addr not in self.skb_tracking:
                     self.skb_tracking[event.skb_addr] = {
                         'first_ts': event.timestamp,
                         'hooks': []
                     }
-                
+
                 skb_info = self.skb_tracking[event.skb_addr]
                 skb_info['hooks'].append({
                     'hook': hook_name,
                     'layer': layer_name,
                     'ts': event.timestamp
                 })
-                
+
                 latency_ns = int((event.timestamp - skb_info['first_ts']) * 1_000_000_000)
                 layer_stats.total_latency_ns += latency_ns
                 layer_stats.latency_count += 1
 
-                # MEMORY LEAK FIX: More aggressive cleanup to prevent memory bloat
-                # Reduced threshold from 10000 to 5000 for earlier cleanup
                 if len(self.skb_tracking) > 5000:
-                    oldest_keys = list(self.skb_tracking.keys())[:1000]
-                    for key in oldest_keys:
-                        del self.skb_tracking[key]
-            
+                    oldest = list(self.skb_tracking.keys())[:1000]
+                    for k in oldest:
+                        del self.skb_tracking[k]
+
             self.recent_events.append(asdict(event))
     
     def get_summary(self) -> Dict:
