@@ -860,11 +860,11 @@ class RealtimeStats:
                     for key in oldest_keys:
                         del self.skb_state[key]
 
-            # Count verdict based on trace_type (packet-level, deduplicated) - SYNCHRONIZED WITH SessionStatsTracker
-            verdict_to_count = None
-            trace_type = event.trace_type  # Get trace_type from event (if available from BPF)
-
+            # Count verdict based on trace_type (packet-level, deduplicated) - FULLY SYNCHRONIZED WITH SessionStatsTracker
+            # NO FALLBACK - only count when trace_type is explicitly provided
             if event.verdict_name and event.verdict_name != 'UNKNOWN' and event.skb_addr:
+                trace_type = event.trace_type  # Get trace_type from event
+
                 if trace_type == "rule_eval":
                     # Rule-level verdicts: DROP, ACCEPT, JUMP, GOTO, CONTINUE, QUEUE, RETURN
                     if event.verdict_name in ['DROP', 'ACCEPT', 'JUMP', 'GOTO', 'CONTINUE', 'QUEUE', 'RETURN']:
@@ -872,7 +872,6 @@ class RealtimeStats:
                         if verdict_key not in self.seen_verdicts:
                             self.seen_verdicts.add(verdict_key)
                             self.packet_verdicts[event.verdict_name] += 1
-                            verdict_to_count = None  # Don't pass to NodeStats for rule_eval
                             self.skb_state[event.skb_addr]['has_rule_eval'] = True
 
                 elif trace_type == "chain_exit":
@@ -882,25 +881,17 @@ class RealtimeStats:
                         if verdict_key not in self.seen_verdicts:
                             self.seen_verdicts.add(verdict_key)
                             self.packet_verdicts[event.verdict_name] += 1
-                            verdict_to_count = 'STOLEN'  # Pass to NodeStats for chain_exit
-
-                else:
-                    # FALLBACK: If no trace_type (old BPF or function trace), use heuristic
-                    # This maintains backward compatibility but is not 100% accurate
-                    is_netfilter = any(kw in (event.function or '').lower() for kw in ['nf_', 'nft_', 'netfilter'])
-                    if is_netfilter:
-                        verdict_key = (event.skb_addr, event.verdict_name)
-                        if verdict_key not in self.seen_verdicts:
-                            self.seen_verdicts.add(verdict_key)
-                            self.packet_verdicts[event.verdict_name] += 1
-                            verdict_to_count = event.verdict_name
-                            self.skb_state[event.skb_addr]['has_rule_eval'] = True
 
                 # Memory cleanup for seen_verdicts
                 if len(self.seen_verdicts) > 10000:
                     old_entries = list(self.seen_verdicts)[:2000]
                     for entry in old_entries:
                         self.seen_verdicts.discard(entry)
+
+            # For NodeStats: Only pass verdict if trace_type == "chain_exit"
+            # This prevents double-counting verdicts from rule_eval and hook_exit events
+            # SYNCHRONIZED with SessionStatsTracker logic
+            verdict_to_count = event.verdict_name if event.trace_type == "chain_exit" else None
 
             # Add event to node (only pass filtered verdict)
             node.add_event(
