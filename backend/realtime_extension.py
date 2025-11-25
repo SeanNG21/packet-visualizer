@@ -709,6 +709,53 @@ class RealtimeStats:
             sorted_edges = sorted(self.edges.items(), key=lambda x: x[1].count, reverse=True)
             self.edges = dict(sorted_edges[:300])
 
+    def count_packet_verdict(
+        self,
+        skb_addr: str,
+        verdict_name: str,
+        event_type: int,
+        func_name: str,
+        trace_type: Optional[str],
+    ):
+        """
+        Đếm verdict ở mức packet (packet-level), với dedupe theo (skb_addr, verdict_name).
+
+        Logic chuẩn:
+        - Nếu event_type == EVENT_TYPE_NFT_RULE và func_name == "nft_immediate_eval":
+            -> Đếm tất cả verdict_name (DROP, ACCEPT, QUEUE, ...)
+            -> Mỗi (skb_addr, verdict_name) chỉ đếm một lần.
+            -> Đánh dấu self.skb_state[skb_addr]['has_rule_eval'] = True
+
+        - Ngược lại:
+            -> Chỉ đếm ACCEPT (verdict_name == 'ACCEPT'), 1 lần / skb_addr.
+        """
+        if not skb_addr or not verdict_name or verdict_name == 'UNKNOWN':
+            return
+
+        # Đảm bảo skb_state tồn tại
+        if skb_addr not in self.skb_state:
+            self.skb_state[skb_addr] = {
+                'saw_nf_hook_slow': False,
+                'has_rule_eval': False,
+                'accept_counted': False,
+            }
+
+        # Case 1: nft_immediate_eval (rule-level)
+        if event_type == EVENT_TYPE_NFT_RULE and func_name == "nft_immediate_eval":
+            key = (skb_addr, verdict_name)
+            if key not in self.seen_verdicts:
+                self.seen_verdicts.add(key)
+                self.packet_verdicts[verdict_name] += 1
+                self.skb_state[skb_addr]['has_rule_eval'] = True
+            return
+
+        # Case 2: các event khác -> chỉ đếm ACCEPT
+        if verdict_name == 'ACCEPT':
+            key = (skb_addr, 'ACCEPT')
+            if key not in self.seen_verdicts:
+                self.seen_verdicts.add(key)
+                self.packet_verdicts['ACCEPT'] += 1
+
     def _detect_direction(self, hook_name: str, layer_name: str, function: str, hook: int) -> str:
         """Detect packet direction (Inbound or Outbound) using new pipeline mapping"""
         # First try to use function-based detection
@@ -845,25 +892,15 @@ class RealtimeStats:
                     for k in oldest:
                         del self.skb_state[k]
 
-            # Đếm verdict (unified logic)
+            # Đếm verdict (unified logic via helper)
             if event.verdict_name and event.verdict_name != 'UNKNOWN' and event.skb_addr:
-                event_type = event.event_type
-
-                # 1) EVENT_TYPE_NFT_RULE + nft_immediate_eval -> đếm TẤT CẢ verdict (DROP/ACCEPT/QUEUE/…)
-                if event_type == EVENT_TYPE_NFT_RULE and event.function == "nft_immediate_eval":
-                    key = (event.skb_addr, event.verdict_name)
-                    if key not in self.seen_verdicts:
-                        self.seen_verdicts.add(key)
-                        self.packet_verdicts[event.verdict_name] += 1
-                        self.skb_state[event.skb_addr]['has_rule_eval'] = True
-
-                # 2) Các event khác (NF_VERDICT, chain, …) -> chỉ đếm ACCEPT
-                else:
-                    if event.verdict_name == 'ACCEPT':
-                        key = (event.skb_addr, 'ACCEPT')
-                        if key not in self.seen_verdicts:
-                            self.seen_verdicts.add(key)
-                            self.packet_verdicts['ACCEPT'] += 1
+                self.count_packet_verdict(
+                    skb_addr=event.skb_addr,
+                    verdict_name=event.verdict_name,
+                    event_type=event.event_type,
+                    func_name=event.function or "",
+                    trace_type=event.trace_type,
+                )
 
                 # GC cho seen_verdicts
                 if len(self.seen_verdicts) > 10000:
@@ -1835,6 +1872,53 @@ class SessionStatsTracker:
             sorted_edges = sorted(self.edges.items(), key=lambda x: x[1].count, reverse=True)
             self.edges = dict(sorted_edges[:300])
 
+    def count_packet_verdict(
+        self,
+        skb_addr: str,
+        verdict_name: str,
+        event_type: int,
+        func_name: str,
+        trace_type: Optional[str],
+    ):
+        """
+        Đếm verdict ở mức packet (packet-level), với dedupe theo (skb_addr, verdict_name).
+
+        Logic chuẩn:
+        - Nếu event_type == EVENT_TYPE_NFT_RULE và func_name == "nft_immediate_eval":
+            -> Đếm tất cả verdict_name (DROP, ACCEPT, QUEUE, ...)
+            -> Mỗi (skb_addr, verdict_name) chỉ đếm một lần.
+            -> Đánh dấu self.skb_state[skb_addr]['has_rule_eval'] = True
+
+        - Ngược lại:
+            -> Chỉ đếm ACCEPT (verdict_name == 'ACCEPT'), 1 lần / skb_addr.
+        """
+        if not skb_addr or not verdict_name or verdict_name == 'UNKNOWN':
+            return
+
+        # Đảm bảo skb_state tồn tại
+        if skb_addr not in self.skb_state:
+            self.skb_state[skb_addr] = {
+                'saw_nf_hook_slow': False,
+                'has_rule_eval': False,
+                'accept_counted': False,
+            }
+
+        # Case 1: nft_immediate_eval (rule-level)
+        if event_type == EVENT_TYPE_NFT_RULE and func_name == "nft_immediate_eval":
+            key = (skb_addr, verdict_name)
+            if key not in self.seen_verdicts:
+                self.seen_verdicts.add(key)
+                self.packet_verdicts[verdict_name] += 1
+                self.skb_state[skb_addr]['has_rule_eval'] = True
+            return
+
+        # Case 2: các event khác -> chỉ đếm ACCEPT
+        if verdict_name == 'ACCEPT':
+            key = (skb_addr, 'ACCEPT')
+            if key not in self.seen_verdicts:
+                self.seen_verdicts.add(key)
+                self.packet_verdicts['ACCEPT'] += 1
+
     def _track_pipeline_membership(self, skb_addr: str, node_name: str):
         """
         Track which pipelines this SKB has entered.
@@ -1937,37 +2021,23 @@ class SessionStatsTracker:
                     for key in oldest_keys:
                         del self.skb_state[key]
 
-            # Count verdict based on trace_type (packet-level, deduplicated)
+            # Count verdict based on event_type (packet-level, deduplicated) via helper
             if verdict != 255 and verdict_name != 'UNKNOWN' and skb_addr:
-                should_count = False
+                # 1) Packet-level verdicts dùng helper chung
+                self.count_packet_verdict(
+                    skb_addr=skb_addr,
+                    verdict_name=verdict_name,
+                    event_type=event.get('event_type', 0),
+                    func_name=func_name or "",
+                    trace_type=trace_type,
+                )
 
-                if trace_type == "rule_eval":
-                    # Rule-level verdicts: DROP, ACCEPT, JUMP, GOTO, CONTINUE, QUEUE, RETURN
-                    if verdict_name in ['DROP', 'ACCEPT', 'JUMP', 'GOTO', 'CONTINUE', 'QUEUE', 'RETURN']:
-                        verdict_key = (skb_addr, verdict_name)
-                        if verdict_key not in self.seen_verdicts:
-                            self.seen_verdicts.add(verdict_key)
-                            self.packet_verdicts[verdict_name] += 1
-                            should_count = True
-                            self.skb_state[skb_addr]['has_rule_eval'] = True
-
-                            if self.total_events <= 10:
-                                print(f"[SessionStats {self.session_id}] ✓ Verdict counted (rule_eval): {verdict_name} for skb={skb_addr}")
-
-                elif trace_type == "chain_exit":
-                    # Chain-level verdict: STOLEN
-                    if verdict_name == 'STOLEN':
-                        verdict_key = (skb_addr, verdict_name)
-                        if verdict_key not in self.seen_verdicts:
-                            self.seen_verdicts.add(verdict_key)
-                            self.packet_verdicts[verdict_name] += 1
-                            should_count = True
-
-                            if self.total_events <= 10:
-                                print(f"[SessionStats {self.session_id}] ✓ Verdict counted (chain_exit): {verdict_name} for skb={skb_addr}")
-
-                # Still update layer_stats for backward compatibility
-                if should_count:
+                # 2) Layer-level breakdown (for backward compatibility with layer stats)
+                # Only count if verdict was actually counted at packet level
+                event_type = event.get('event_type', 0)
+                if event_type == EVENT_TYPE_NFT_RULE and func_name == "nft_immediate_eval":
+                    layer_stats['verdict_breakdown'][verdict_name] += 1
+                elif verdict_name == 'ACCEPT':
                     layer_stats['verdict_breakdown'][verdict_name] += 1
 
                 # Memory cleanup for seen_verdicts
@@ -2042,9 +2112,12 @@ class SessionStatsTracker:
                             del self.skb_tracking[key]
 
                 # Add event to node
-                # CRITICAL: Only pass verdict if trace_type == "chain_exit"
-                # This prevents double-counting verdicts from rule_eval and hook_exit events
-                verdict_to_count = verdict_name if trace_type == 'chain_exit' else None
+                # SYNCHRONIZED with RealtimeStats: Only pass verdict from EVENT_TYPE_NFT_RULE + nft_immediate_eval
+                # This is the definitive verdict source and prevents double-counting
+                event_type = event.get('event_type', 0)
+                verdict_to_count = None
+                if event_type == EVENT_TYPE_NFT_RULE and func_name == "nft_immediate_eval":
+                    verdict_to_count = verdict_name
 
                 node.add_event(
                     skb_addr=skb_addr,
