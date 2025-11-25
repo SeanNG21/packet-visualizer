@@ -1953,8 +1953,16 @@ class SessionStatsTracker:
             if self.total_events <= 5:
                 print(f"[SessionStats {self.session_id}] Event #{self.total_events}: hook={event.get('hook')}, func={event.get('func_name', 'N/A')}, type={event.get('event_type', 'normal')}")
 
-            # Check if multifunction mode
-            is_multifunction = event.get('event_type') == 'multifunction'
+            # Check if multifunction mode + tách numeric event_type
+            raw_event_type = event.get('event_type')
+
+            is_multifunction = (raw_event_type == 'multifunction')
+
+            # event_type dạng số (0..3) cho full-mode, mặc định FUNCTION_CALL
+            if isinstance(raw_event_type, int):
+                event_type_num = raw_event_type
+            else:
+                event_type_num = EVENT_TYPE_FUNCTION_CALL
 
             # Extract event info
             hook_num = event.get('hook', 255)
@@ -2029,8 +2037,8 @@ class SessionStatsTracker:
                 # Coi mọi NFT event có trace_type == "rule_eval" là rule-level verdict
                 is_rule_eval = (trace_type == 'rule_eval')
 
-                # Map sang event_type numeric cho helper (giống realtime)
-                logical_event_type = EVENT_TYPE_NFT_RULE if is_rule_eval else EVENT_TYPE_FUNCTION_CALL
+                # Nếu rule_eval → coi như EVENT_TYPE_NFT_RULE, còn lại giữ nguyên event_type_num
+                logical_event_type = EVENT_TYPE_NFT_RULE if is_rule_eval else event_type_num
 
                 # 1) Packet-level verdicts dùng helper chung
                 self.count_packet_verdict(
@@ -2053,6 +2061,11 @@ class SessionStatsTracker:
                     old_entries = list(self.seen_verdicts)[:2000]
                     for entry in old_entries:
                         self.seen_verdicts.discard(entry)
+
+            # Nếu đây là NF_VERDICT (hook_exit) thì chỉ dùng để đếm packet-level verdict,
+            # KHÔNG đưa vào graph / nodes / pipelines để tránh double-count
+            if isinstance(raw_event_type, int) and raw_event_type == EVENT_TYPE_NF_VERDICT:
+                return
 
             # Track function
             if func_name:
