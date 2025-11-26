@@ -97,16 +97,25 @@ function PipelineNode({ stageDef, nodeData, maxCount, isActive }) {
 
         {isActive && isNetfilterNode && verdictData && (
           <div className="node-verdict">
-            {Object.entries(verdictData).map(([verdict, vCount]) => {
-              const pct = count > 0 ? ((vCount / count) * 100).toFixed(0) : 0;
-              return pct > 0 ? (
-                <div key={verdict} className={`verdict-badge verdict-${verdict.toLowerCase()}`}>
-                  <span className="verdict-name">{verdict}</span>
-                  <span className="verdict-count">{vCount.toLocaleString()}</span>
-                  <span className="verdict-pct">({pct}%)</span>
-                </div>
-              ) : null;
-            })}
+            {(() => {
+              // Fixed verdict order (excluding ACCEPT)
+              const verdictOrder = ['DROP', 'STOLEN', 'QUEUE', 'REPEAT', 'STOP', 'CONTINUE', 'RETURN', 'JUMP', 'GOTO', 'BREAK'];
+
+              return verdictOrder
+                .filter(verdict => verdictData[verdict] && verdictData[verdict] > 0) // Only show if exists and > 0
+                .map(verdict => {
+                  const vCount = verdictData[verdict];
+                  const pct = count > 0 ? ((vCount / count) * 100).toFixed(0) : 0;
+
+                  return (
+                    <div key={verdict} className={`verdict-badge verdict-${verdict.toLowerCase()}`}>
+                      <span className="verdict-name">{verdict}</span>
+                      <span className="verdict-count">{vCount.toLocaleString()}</span>
+                      <span className="verdict-pct">({pct}%)</span>
+                    </div>
+                  );
+                });
+            })()}
           </div>
         )}
 
