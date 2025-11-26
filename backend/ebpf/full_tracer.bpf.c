@@ -8,18 +8,16 @@
 #include <linux/udp.h>
 #include <linux/netfilter.h>
 
-// BCC doesn't support full nf_tables headers, so we define minimal structs
-// These are stable across kernel versions
-struct nft_pktinfo {
-    struct sk_buff *skb;
-    struct nf_hook_state *state;
-};
-
-struct nf_hook_state {
-    u8 hook;
-    u8 pf;
-    // ... other fields we don't need
-};
+// NOTE: We read nft_pktinfo and nf_hook_state fields directly by offset
+// instead of declaring struct instances (BCC limitation).
+//
+// struct nft_pktinfo layout:
+//   offset 0: struct sk_buff *skb
+//   offset 8: struct nf_hook_state *state
+//
+// struct nf_hook_state layout:
+//   offset 0: u8 hook
+//   offset 1: u8 pf
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -238,30 +236,33 @@ static __always_inline int extract_packet_info_from_skb(struct sk_buff *skb, str
 }
 
 // KERNEL-VERSION-INDEPENDENT NFT PACKET INFO EXTRACTION
-// Uses proper nft_pktinfo and nf_hook_state structs
+// Reads nft_pktinfo fields directly (BCC doesn't allow struct instance on stack)
 static __always_inline int extract_packet_info_from_pkt(void *pkt, struct trace_event *evt)
 {
     if (!pkt)
         return 0;
 
-    struct nft_pktinfo pktinfo = {};
-    bpf_probe_read_kernel(&pktinfo, sizeof(pktinfo), pkt);
+    // Read nft_pktinfo fields directly (skb at offset 0, state at offset 8)
+    void *skb = NULL;
+    void *state = NULL;
 
-    struct sk_buff *skb = pktinfo.skb;
-    struct nf_hook_state *state = pktinfo.state;
+    bpf_probe_read_kernel(&skb, sizeof(skb), pkt);           // offset 0: skb
+    bpf_probe_read_kernel(&state, sizeof(state), (char *)pkt + 8);  // offset 8: state
 
     // Extract packet info from skb
     int success = 0;
     if (skb) {
-        success = extract_packet_info_from_skb(skb, evt);
+        success = extract_packet_info_from_skb((struct sk_buff *)skb, evt);
     }
 
-    // Extract hook and pf from state
+    // Extract hook and pf from state (first 2 bytes)
     if (state) {
-        struct nf_hook_state hook_state = {};
-        bpf_probe_read_kernel(&hook_state, sizeof(hook_state), state);
-        evt->hook = hook_state.hook;
-        evt->pf = hook_state.pf;
+        u8 hook = 0;
+        u8 pf = 0;
+        bpf_probe_read_kernel(&hook, sizeof(hook), state);            // offset 0: hook
+        bpf_probe_read_kernel(&pf, sizeof(pf), (char *)state + 1);    // offset 1: pf
+        evt->hook = hook;
+        evt->pf = pf;
     }
 
     return success;
@@ -526,13 +527,15 @@ int kprobe__nf_hook_slow(struct pt_regs *ctx)
     u64 tid = bpf_get_current_pid_tgid();
     u64 skb_addr = (u64)skb;
 
-    // Read hook state using proper struct
-    struct nf_hook_state hook_state = {};
-    bpf_probe_read_kernel(&hook_state, sizeof(hook_state), state);
+    // Read hook and pf directly from nf_hook_state (first 2 bytes)
+    u8 hook = 0;
+    u8 pf = 0;
+    bpf_probe_read_kernel(&hook, sizeof(hook), state);            // offset 0: hook
+    bpf_probe_read_kernel(&pf, sizeof(pf), (char *)state + 1);    // offset 1: pf
 
     struct hook_state hs = {};
-    hs.hook = hook_state.hook;
-    hs.pf = hook_state.pf;
+    hs.hook = hook;
+    hs.pf = pf;
 
     hook_map.update(&skb_addr, &hs);
 
