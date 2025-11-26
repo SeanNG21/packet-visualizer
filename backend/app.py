@@ -22,6 +22,7 @@ from integrations.nftables_manager import NFTablesManager
 from models import db, User
 from auth import init_default_user, authenticate_user, create_tokens, token_required, change_password
 from metrics_api import register_metrics_api
+from realtime_timeseries_api import register_realtime_metrics_api
 
 try:
     from bcc import BPF
@@ -1412,6 +1413,7 @@ with app.app_context():
 
 # Register metrics API routes
 register_metrics_api(app)
+register_realtime_metrics_api(app)
 
 # ==================== AUTHENTICATION ROUTES ====================
 

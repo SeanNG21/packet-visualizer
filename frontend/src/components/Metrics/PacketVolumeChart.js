@@ -28,15 +28,36 @@ const PacketVolumeChart = () => {
   const [error, setError] = useState(null);
   const [timeRange, setTimeRange] = useState('2h');
   const [summary, setSummary] = useState(null);
+  const [dataSource, setDataSource] = useState(null); // 'realtime' or 'aggregation'
 
   const fetchData = async () => {
     setLoading(true);
     setError(null);
 
     try {
-      const response = await axios.get(`${API_BASE}/metrics/packets`, {
-        params: { range: timeRange }
-      });
+      // PRIORITY 1: Try realtime tracer data first
+      let response;
+      let source = 'aggregation';
+
+      try {
+        response = await axios.get(`${API_BASE}/metrics/realtime/packets`, {
+          params: { range: timeRange }
+        });
+
+        // Check if we have realtime data
+        if (response.data.source === 'realtime_tracer' && response.data.buckets && response.data.buckets.length > 0) {
+          source = 'realtime';
+          console.log('[PacketVolumeChart] Using realtime tracer data');
+        } else {
+          throw new Error('No realtime data available');
+        }
+      } catch (realtimeErr) {
+        // FALLBACK: Use aggregation-based data
+        console.log('[PacketVolumeChart] Falling back to aggregation data');
+        response = await axios.get(`${API_BASE}/metrics/packets`, {
+          params: { range: timeRange }
+        });
+      }
 
       const formattedData = response.data.buckets.map(bucket => ({
         time: new Date(bucket.start).toLocaleTimeString('vi-VN', {
@@ -50,6 +71,7 @@ const PacketVolumeChart = () => {
       }));
 
       setData(formattedData);
+      setDataSource(source);
       setSummary({
         totalPackets: response.data.total_packets,
         totalBuckets: response.data.total_buckets,
@@ -124,14 +146,31 @@ const PacketVolumeChart = () => {
         gap: '12px'
       }}>
         <div>
-          <h2 style={{
-            margin: '0 0 8px 0',
-            color: '#2d3748',
-            fontSize: '22px',
-            fontWeight: '700'
-          }}>
-            📈 Packet Volume Over Time
-          </h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' }}>
+            <h2 style={{
+              margin: 0,
+              color: '#2d3748',
+              fontSize: '22px',
+              fontWeight: '700'
+            }}>
+              📈 Packet Volume Over Time
+            </h2>
+            {dataSource && (
+              <span style={{
+                padding: '4px 10px',
+                borderRadius: '12px',
+                fontSize: '11px',
+                fontWeight: '600',
+                background: dataSource === 'realtime'
+                  ? 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)'
+                  : 'linear-gradient(135deg, #f093fb 0%, #f5576c 100%)',
+                color: '#fff',
+                boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
+              }}>
+                {dataSource === 'realtime' ? '🔴 REALTIME TRACER' : '📦 DEMO/AGGREGATED'}
+              </span>
+            )}
+          </div>
           <p style={{
             margin: 0,
             color: '#718096',
