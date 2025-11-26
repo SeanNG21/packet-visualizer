@@ -825,10 +825,25 @@ class TraceSession:
         print("[*] Starting FULL mode (Integrated: Functions + NFT verdicts)...")
         print("[*] Using FIXED set of representative functions across all layers...")
 
-        functions_to_trace = [f for f in FIXED_TRACE_FUNCTIONS if not is_blacklisted(f)]
+        # CRITICAL: Exclude functions that have dedicated kprobes or wrong prototypes
+        # These functions should NOT be attached to trace_skb_func to avoid:
+        # 1. Double tracing (nft_do_chain, nft_immediate_eval)
+        # 2. Incorrect argument parsing (nf_hook_slow, nf_conntrack_in)
+        EXCLUDED_FROM_GENERIC_TRACE = {
+            'nft_do_chain',        # Has dedicated kprobe/kretprobe
+            'nft_immediate_eval',  # Has dedicated kprobe
+            'nf_hook_slow',        # Has dedicated kprobe/kretprobe
+            'nf_conntrack_in',     # Wrong prototype: func(struct sk_buff **pskb, ...)
+        }
+
+        functions_to_trace = [
+            f for f in FIXED_TRACE_FUNCTIONS
+            if not is_blacklisted(f) and f not in EXCLUDED_FROM_GENERIC_TRACE
+        ]
 
         self.functions = functions_to_trace
         print(f"[*] Fixed function set: {len(self.functions)} functions")
+        print(f"[*] Excluded from generic trace: {', '.join(EXCLUDED_FROM_GENERIC_TRACE)}")
         print(f"[*] Coverage: XDP, Driver, TC, IP (RX/FWD/TX), Netfilter, Routing, TCP, UDP, NAT, CT")
 
         with open(FULL_TRACER_PATH, 'r') as f:
@@ -836,14 +851,21 @@ class TraceSession:
 
         self.bpf_full = BPF(text=bpf_code)
 
-        print("[*] Attaching NFT hooks...")
+        print("[*] Attaching DEDICATED NFT/Netfilter hooks...")
+        print("[*] These functions use dedicated handlers (NOT trace_skb_func):")
         try:
             self.bpf_full.attach_kprobe(event="nf_hook_slow", fn_name="kprobe__nf_hook_slow")
             self.bpf_full.attach_kretprobe(event="nf_hook_slow", fn_name="kretprobe__nf_hook_slow")
+            print("    • nf_hook_slow: Tracks hook/pf for enrichment")
+
             self.bpf_full.attach_kprobe(event="nft_do_chain", fn_name="kprobe__nft_do_chain")
             self.bpf_full.attach_kretprobe(event="nft_do_chain", fn_name="kretprobe__nft_do_chain")
+            print("    • nft_do_chain: NFT chain entry/exit + verdict")
+
             self.bpf_full.attach_kprobe(event="nft_immediate_eval", fn_name="kprobe__nft_immediate_eval")
-            print("[✓] NFT hooks attached (including nf_hook_slow kprobe for hook tracking)")
+            print("    • nft_immediate_eval: NFT rule evaluation")
+
+            print("[✓] All dedicated NFT hooks attached successfully")
         except Exception as e:
             print(f"[!] Warning: NFT hooks failed - {e}")
 
@@ -967,8 +989,8 @@ class TraceSession:
 
         if hasattr(self, 'bpf_full') and self.bpf_full:
             try:
-                # Clear BPF maps before cleanup
-                for map_name in ['skb_info_map', 'depth_map', 'hook_map', 'hook_skb_map']:
+                # Clear BPF maps before cleanup (including new packet_info_map)
+                for map_name in ['skb_info_map', 'depth_map', 'hook_map', 'hook_skb_map', 'packet_info_map']:
                     try:
                         bpf_map = self.bpf_full.get_table(map_name)
                         bpf_map.clear()
