@@ -1141,14 +1141,22 @@ class TraceSession:
 
                 if REALTIME_AVAILABLE and realtime:
                     try:
+                        # CRITICAL: Map function to layer for pipeline graph visualization
+                        base_layer = FUNCTION_TO_LAYER.get(func_name, 'Unknown')
+                        layer = refine_layer_by_hook(func_name, base_layer, event.hook)
+                        direction = detect_packet_direction(func_name, layer)
+
                         realtime.process_session_event({
                             'hook': event.hook,
                             'func_name': func_name,
+                            'layer': layer,         # ADD: Layer for pipeline node mapping
+                            'direction': direction, # ADD: Direction (Inbound/Outbound)
                             'verdict': event.verdict,
                             'protocol': event.protocol,
                             'src_ip': trace._format_ip(event.src_ip),
                             'dst_ip': trace._format_ip(event.dst_ip),
-                            'timestamp': time.time()
+                            'timestamp': time.time(),
+                            'skb_addr': hex(event.skb_addr) if event.skb_addr else None
                         }, self.session_id)
                     except Exception as e:
                         pass
@@ -1177,16 +1185,36 @@ class TraceSession:
                         trace_type_map = {0: "chain_exit", 1: "rule_eval", 2: "hook_exit"}
                         trace_type_str = trace_type_map.get(trace_type, f"unknown_{trace_type}")
 
+                        # CRITICAL: Map NFT events to Netfilter layer based on hook
+                        hook_layer_map = {
+                            0: 'Netfilter PREROUTING',
+                            1: 'Netfilter INPUT',
+                            2: 'Netfilter FORWARD',
+                            3: 'Netfilter OUTPUT',
+                            4: 'Netfilter POSTROUTING',
+                        }
+                        layer = hook_layer_map.get(event.hook, 'Netfilter')
+
+                        # Detect direction based on hook
+                        if event.hook in [0, 1, 2]:  # PREROUTING, INPUT, FORWARD
+                            direction = 'Inbound'
+                        elif event.hook in [3, 4]:   # OUTPUT, POSTROUTING
+                            direction = 'Outbound'
+                        else:
+                            direction = 'Unknown'
+
                         realtime.process_session_event({
                             'hook': event.hook,
                             'func_name': 'nft_do_chain',
+                            'layer': layer,         # ADD: Netfilter layer based on hook
+                            'direction': direction, # ADD: Direction based on hook
                             'verdict': event.verdict,
                             'protocol': event.protocol,
                             'src_ip': trace._format_ip(event.src_ip),
                             'dst_ip': trace._format_ip(event.dst_ip),
                             'timestamp': time.time(),
-                            'trace_type': trace_type_str,  # ADD: trace_type for verdict filtering
-                            'skb_addr': hex(event.skb_addr) if event.skb_addr else None  # ADD: for deduplication
+                            'trace_type': trace_type_str,
+                            'skb_addr': hex(event.skb_addr) if event.skb_addr else None
                         }, self.session_id)
                     except Exception as e:
                         pass
