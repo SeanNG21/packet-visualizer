@@ -46,7 +46,8 @@ class DropDetectionTester:
     def __init__(self):
         self.results: List[TestResult] = []
         self.nft_tracer_api = "http://localhost:5000/api"
-        self.test_target = "192.168.1.16"  # Test target IP (actual machine IP)
+        # Dùng loopback để test nội bộ, không phụ thuộc Wi-Fi/router
+        self.test_target = "127.0.0.1"
         self.test_port = 8888
 
         # Authentication
@@ -151,11 +152,8 @@ class DropDetectionTester:
             "{", "type", "filter", "hook", "input", "priority", "0", ";", "}"
         ], check=True)
 
-        # Allow loopback and established connections
-        subprocess.run([
-            "sudo", "nft", "add", "rule", "inet", "filter", "input",
-            "iif", "lo", "accept"
-        ], check=True)
+        # KHÔNG thêm iif lo accept ở đây trong test local
+        # (để rule drop IP/port có thể match traffic từ loopback)
 
         subprocess.run([
             "sudo", "nft", "add", "rule", "inet", "filter", "input",
@@ -664,12 +662,7 @@ print(f"Sent {{len(packets)}} packets")
         # Clean up rules for next test
         subprocess.run(["sudo", "nft", "flush", "chain", "inet", "filter", "input"], check=False)
 
-        # Re-add allow rules
-        subprocess.run([
-            "sudo", "nft", "add", "rule", "inet", "filter", "input",
-            "iif", "lo", "accept"
-        ], check=True)
-
+        # Re-add allow rules (chỉ cần established/related)
         subprocess.run([
             "sudo", "nft", "add", "rule", "inet", "filter", "input",
             "ct", "state", "established,related", "accept"
