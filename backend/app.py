@@ -21,6 +21,7 @@ from discovery.btf_skb_discoverer import BTFSKBDiscoverer
 from integrations.nftables_manager import NFTablesManager
 from models import db, User
 from auth import init_default_user, authenticate_user, create_tokens, token_required, change_password
+from metrics_api import register_metrics_api
 
 try:
     from bcc import BPF
@@ -1408,6 +1409,9 @@ with app.app_context():
     db.create_all()
     init_default_user()
     print("[✓] Database initialized")
+
+# Register metrics API routes
+register_metrics_api(app)
 
 # ==================== AUTHENTICATION ROUTES ====================
 
