@@ -246,36 +246,41 @@ function RealtimeView() {
           )}
 
           {/* ENHANCED: Netfilter Verdict Statistics Panel */}
-          {stats && stats.total_verdicts && Object.keys(stats.total_verdicts).length > 0 && (
+          {stats && stats.total_verdicts && (
             <div className="realtime-panel full-width">
               <h3>⚖️ Netfilter Verdict Statistics</h3>
               <div className="verdict-stats-grid">
-                {Object.entries(stats.total_verdicts).map(([verdict, count]) => {
-                  const verdictColors = {
-                    'ACCEPT': '#28a745',
-                    'DROP': '#dc3545',
-                    'STOLEN': '#6c757d',
-                    'QUEUE': '#ffc107',
-                    'STOP': '#fd7e14',
-                    'REPEAT': '#17a2b8'
-                  };
-                  const color = verdictColors[verdict] || '#6c757d';
-                  const total = Object.values(stats.total_verdicts).reduce((sum, c) => sum + c, 0);
-                  const percentage = total > 0 ? ((count / total) * 100).toFixed(1) : 0;
+                {(() => {
+                  // Define fixed verdict list with colors and icons
+                  const verdictDefinitions = [
+                    { name: 'ACCEPT', color: '#28a745', icon: '✓', bgColor: 'rgba(40, 167, 69, 0.1)' },
+                    { name: 'DROP', color: '#dc3545', icon: '✗', bgColor: 'rgba(220, 53, 69, 0.1)' },
+                    { name: 'STOLEN', color: '#6c757d', icon: '⚡', bgColor: 'rgba(108, 117, 125, 0.1)' },
+                    { name: 'QUEUE', color: '#ffc107', icon: '⏸', bgColor: 'rgba(255, 193, 7, 0.1)' },
+                    { name: 'REPEAT', color: '#17a2b8', icon: '🔄', bgColor: 'rgba(23, 162, 184, 0.1)' },
+                    { name: 'STOP', color: '#fd7e14', icon: '⏹', bgColor: 'rgba(253, 126, 20, 0.1)' }
+                  ];
 
-                  return (
-                    <div key={verdict} className="verdict-stat-card" style={{ borderColor: color }}>
-                      <div className="verdict-stat-icon" style={{ backgroundColor: color }}>
-                        {verdict === 'ACCEPT' ? '✓' : verdict === 'DROP' ? '✗' : verdict === 'STOLEN' ? '⚡' : '⚠'}
+                  const total = Object.values(stats.total_verdicts).reduce((sum, c) => sum + c, 0);
+
+                  return verdictDefinitions.map(({ name, color, icon, bgColor }) => {
+                    const count = stats.total_verdicts[name] || 0;
+                    const percentage = total > 0 ? ((count / total) * 100).toFixed(1) : 0;
+
+                    return (
+                      <div key={name} className="verdict-stat-card" style={{ borderColor: color, backgroundColor: bgColor }}>
+                        <div className="verdict-stat-icon" style={{ backgroundColor: color }}>
+                          {icon}
+                        </div>
+                        <div className="verdict-stat-content">
+                          <div className="verdict-stat-name" style={{ color }}>{name}</div>
+                          <div className="verdict-stat-count">{count.toLocaleString()}</div>
+                          <div className="verdict-stat-percentage">{percentage}%</div>
+                        </div>
                       </div>
-                      <div className="verdict-stat-content">
-                        <div className="verdict-stat-name" style={{ color }}>{verdict}</div>
-                        <div className="verdict-stat-count">{count.toLocaleString()}</div>
-                        <div className="verdict-stat-percentage">{percentage}%</div>
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
             </div>
           )}
