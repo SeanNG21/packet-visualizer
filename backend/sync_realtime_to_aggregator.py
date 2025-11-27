@@ -71,9 +71,9 @@ def sync_realtime_to_10m(app, source_filter='realtime_global', dry_run=False):
         # Process từng bucket
         for idx, rt_metric in enumerate(realtime_metrics, 1):
             try:
-                # Convert epoch timestamps to datetime
-                bucket_start_dt = datetime.fromtimestamp(rt_metric.bucket_start_ts)
-                bucket_end_dt = datetime.fromtimestamp(rt_metric.bucket_end_ts)
+                # Convert epoch timestamps to datetime (MUST use UTC!)
+                bucket_start_dt = datetime.utcfromtimestamp(rt_metric.bucket_start_ts)
+                bucket_end_dt = datetime.utcfromtimestamp(rt_metric.bucket_end_ts)
 
                 # Duration for logging
                 duration = rt_metric.bucket_end_ts - rt_metric.bucket_start_ts
