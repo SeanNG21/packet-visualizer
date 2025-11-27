@@ -71,7 +71,8 @@ const PacketVolumeChart = () => {
         time: new Date(bucket.start).toLocaleTimeString('vi-VN', {
           hour: '2-digit',
           minute: '2-digit',
-          hour12: false
+          hour12: false,
+          timeZone: 'Asia/Ho_Chi_Minh'  // GMT+7 Vietnam time
         }),
         fullTime: bucket.start,
         packets: bucket.total_packets,
@@ -126,7 +127,8 @@ const PacketVolumeChart = () => {
             Khoảng 10 phút: {data.time} - {new Date(data.endTime).toLocaleTimeString('vi-VN', {
               hour: '2-digit',
               minute: '2-digit',
-              hour12: false
+              hour12: false,
+              timeZone: 'Asia/Ho_Chi_Minh'  // GMT+7 Vietnam time
             })}
           </p>
         </div>

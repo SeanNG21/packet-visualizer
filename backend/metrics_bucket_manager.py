@@ -6,6 +6,10 @@ Chức năng:
 - Tự động tạo bucket mỗi 10 phút
 - Flush bucket cuối cùng khi disable (dù <10 phút)
 - Sử dụng delta thay vì cumulative
+- AUTO SYNC: Tự động lưu vào 3 bảng:
+  + realtime_timeseries_metrics (epoch timestamps)
+  + packet_metrics_10m (UTC datetimes)
+  + verdict_metrics_10m (UTC datetimes)
 """
 import time
 import threading
@@ -14,6 +18,7 @@ from typing import Dict, Optional
 
 from models import db
 from realtime_timeseries_models import RealtimeTimeseriesMetric
+from metrics_models import PacketMetrics10m, VerdictMetrics10m
 
 
 class MetricsBucketManager:
@@ -172,8 +177,9 @@ class MetricsBucketManager:
             print(f"[MetricsBucketManager] Skipping empty bucket [{datetime.fromtimestamp(bucket_start).isoformat()} - {datetime.fromtimestamp(bucket_end).isoformat()}]")
             return
 
-        # Create database record
+        # Create database records
         with app_context.app_context():
+            # 1. Save to realtime_timeseries_metrics (existing behavior)
             metric = RealtimeTimeseriesMetric(
                 source=self.source,
                 bucket_start_ts=int(bucket_start),
@@ -187,15 +193,78 @@ class MetricsBucketManager:
                 verdict_break=verdict_deltas.get('BREAK', 0),
                 verdict_return=verdict_deltas.get('RETURN', 0)
             )
-
             db.session.add(metric)
+
+            # 2. Save to packet_metrics_10m (aggregator table) - AUTO SYNC!
+            bucket_start_dt = datetime.utcfromtimestamp(bucket_start)
+            bucket_end_dt = datetime.utcfromtimestamp(bucket_end)
+
+            # Check if bucket already exists
+            packet_metric = PacketMetrics10m.query.filter_by(
+                bucket_start=bucket_start_dt
+            ).first()
+
+            if packet_metric:
+                # Update existing
+                packet_metric.total_packets = packets_delta
+                packet_metric.bucket_end = bucket_end_dt
+                packet_metric.updated_at = datetime.utcnow()
+            else:
+                # Create new
+                packet_metric = PacketMetrics10m(
+                    bucket_start=bucket_start_dt,
+                    bucket_end=bucket_end_dt,
+                    total_packets=packets_delta
+                )
+                db.session.add(packet_metric)
+
+            # 3. Save to verdict_metrics_10m (aggregator table) - AUTO SYNC!
+            verdict_metric = VerdictMetrics10m.query.filter_by(
+                bucket_start=bucket_start_dt
+            ).first()
+
+            if verdict_metric:
+                # Update existing
+                verdict_metric.bucket_end = bucket_end_dt
+                verdict_metric.accept_count = verdict_deltas.get('ACCEPT', 0)
+                verdict_metric.drop_count = verdict_deltas.get('DROP', 0)
+                verdict_metric.continue_count = verdict_deltas.get('CONTINUE', 0)
+                verdict_metric.queue_count = verdict_deltas.get('QUEUE', 0)
+                verdict_metric.break_count = verdict_deltas.get('BREAK', 0)
+                verdict_metric.return_count = verdict_deltas.get('RETURN', 0)
+                verdict_metric.stolen_count = verdict_deltas.get('STOLEN', 0)
+                # jump, goto, repeat, stop not tracked in realtime
+                verdict_metric.updated_at = datetime.utcnow()
+            else:
+                # Create new
+                verdict_metric = VerdictMetrics10m(
+                    bucket_start=bucket_start_dt,
+                    bucket_end=bucket_end_dt,
+                    accept_count=verdict_deltas.get('ACCEPT', 0),
+                    drop_count=verdict_deltas.get('DROP', 0),
+                    continue_count=verdict_deltas.get('CONTINUE', 0),
+                    queue_count=verdict_deltas.get('QUEUE', 0),
+                    break_count=verdict_deltas.get('BREAK', 0),
+                    return_count=verdict_deltas.get('RETURN', 0),
+                    stolen_count=verdict_deltas.get('STOLEN', 0),
+                    jump_count=0,
+                    goto_count=0,
+                    repeat_count=0,
+                    stop_count=0
+                )
+                db.session.add(verdict_metric)
+
+            # Commit all changes
             db.session.commit()
 
-            print(f"[MetricsBucketManager] ✓ Flushed bucket:")
-            print(f"  Time: [{datetime.fromtimestamp(bucket_start).isoformat()} - {datetime.fromtimestamp(bucket_end).isoformat()}]")
+            print(f"[MetricsBucketManager] ✓ Flushed bucket to ALL tables:")
+            print(f"  Time: [{datetime.utcfromtimestamp(bucket_start).isoformat()} - {datetime.utcfromtimestamp(bucket_end).isoformat()}] UTC")
             print(f"  Duration: {bucket_end - bucket_start:.1f}s")
             print(f"  Packets: {packets_delta}")
             print(f"  Verdicts: ACCEPT={verdict_deltas['ACCEPT']} DROP={verdict_deltas['DROP']} CONTINUE={verdict_deltas['CONTINUE']}")
+            print(f"  ✅ Saved to: realtime_timeseries_metrics")
+            print(f"  ✅ Saved to: packet_metrics_10m")
+            print(f"  ✅ Saved to: verdict_metrics_10m")
 
         # Update snapshot
         self.last_snapshot_packets = current_packets
