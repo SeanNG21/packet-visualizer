@@ -40,8 +40,12 @@ const PacketVolumeChart = () => {
       let source = 'aggregation';
 
       try {
+        const token = localStorage.getItem('token');
         response = await axios.get(`${API_BASE}/metrics/realtime/packets`, {
-          params: { range: timeRange }
+          params: { range: timeRange },
+          headers: token ? {
+            'Authorization': `Bearer ${token}`
+          } : {}
         });
 
         // Check if we have realtime data
@@ -54,8 +58,12 @@ const PacketVolumeChart = () => {
       } catch (realtimeErr) {
         // FALLBACK: Use aggregation-based data
         console.log('[PacketVolumeChart] Falling back to aggregation data');
+        const token = localStorage.getItem('token');
         response = await axios.get(`${API_BASE}/metrics/packets`, {
-          params: { range: timeRange }
+          params: { range: timeRange },
+          headers: token ? {
+            'Authorization': `Bearer ${token}`
+          } : {}
         });
       }
 
