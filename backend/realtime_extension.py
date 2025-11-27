@@ -1027,7 +1027,19 @@ class RealtimeStats:
                         del self.skb_tracking[k]
 
             self.recent_events.append(asdict(event))
-    
+
+    def _compute_drop_from_nodes(self) -> int:
+        """Compute total DROP count from Netfilter node statistics
+
+        This ensures DROP verdict counts are synchronized with node-level drop_count
+        displayed in the Enhanced Packet Pipeline Flow panel.
+        """
+        drop_total = 0
+        for node_name, node_stats in self.nodes.items():
+            if node_name.startswith("Netfilter"):
+                drop_total += node_stats.drop_count
+        return drop_total
+
     def get_summary(self) -> Dict:
         """Get current statistics summary - optimized for frontend graph"""
         with self._lock:
@@ -1097,6 +1109,12 @@ class RealtimeStats:
             # Use packet-level unique count
             total_unique_packets = len(self.seen_packets)
 
+            # Compute total_verdicts with DROP override from NodeStats
+            # ACCEPT: Keep packet-level count (as-is)
+            # DROP: Override with node-level drop_count to synchronize with Pipeline Flow panel
+            total_verdicts = dict(self.packet_verdicts)
+            total_verdicts['DROP'] = self._compute_drop_from_nodes()
+
             return {
                 'total_packets': total_unique_packets,  # CHANGED: Use packet-level count
                 'uptime_seconds': round(uptime, 2),
@@ -1113,8 +1131,8 @@ class RealtimeStats:
                 'edges': edges_data,
                 # ENHANCED: Pipeline completion statistics
                 'pipelines': pipelines_data,
-                # CHANGED: Use packet-level verdicts
-                'total_verdicts': dict(self.packet_verdicts),
+                # CHANGED: Use node-level DROP count, packet-level ACCEPT
+                'total_verdicts': total_verdicts,
                 # ENHANCED: Top latency contributors for hotspot analysis
                 'top_latency': latency_ranking[:10]
             }
@@ -2347,7 +2365,19 @@ class SessionStatsTracker:
         # Default to first valid layer for hook
         valid_layers = HOOK_LAYER_MAP.get(hook_name, [])
         return valid_layers[0] if valid_layers else "Unknown"
-    
+
+    def _compute_drop_from_nodes(self) -> int:
+        """Compute total DROP count from Netfilter node statistics
+
+        This ensures DROP verdict counts are synchronized with node-level drop_count
+        displayed in the Enhanced Packet Pipeline Flow panel.
+        """
+        drop_total = 0
+        for node_name, node_stats in self.nodes.items():
+            if node_name.startswith("Netfilter"):
+                drop_total += node_stats.drop_count
+        return drop_total
+
     def get_stats(self) -> Dict:
         """Get current statistics"""
         with self.lock:
@@ -2385,6 +2415,12 @@ class SessionStatsTracker:
                     'layers': layers_dict
                 }
 
+            # Compute total_verdicts with DROP override from NodeStats
+            # ACCEPT: Keep packet-level count (as-is)
+            # DROP: Override with node-level drop_count to synchronize with Pipeline Flow panel
+            total_verdicts = dict(self.packet_verdicts)
+            total_verdicts['DROP'] = self._compute_drop_from_nodes()
+
             stats = {
                 'session_id': self.session_id,
                 'mode': self.mode,
@@ -2393,7 +2429,7 @@ class SessionStatsTracker:
                 'uptime_seconds': uptime,
                 'packets_per_second': pps,
                 'hooks': hooks_dict,
-                'total_verdicts': dict(self.packet_verdicts)  # CHANGED: Use packet-level verdicts
+                'total_verdicts': total_verdicts  # CHANGED: Use node-level DROP count, packet-level ACCEPT
             }
 
             # Add multifunction-specific stats (aggregated only, no individual events)
