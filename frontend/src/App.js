@@ -6,7 +6,6 @@ import RealtimeView from './pages/RealtimeView';
 import SessionRealtimeStats from './pages/SessionRealtimeStats';
 import TraceViewer from './pages/TraceViewer';
 import NFTablesManager from './pages/NFTablesManager';
-import MetricsView from './pages/MetricsView';
 
 import Login from './Login';
 import ChangePassword from './ChangePassword';
@@ -274,12 +273,6 @@ function Dashboard() {
             onClick={() => setActiveTab('nftables')}
           >
             🛡️ NFTables Manager
-          </button>
-          <button
-            className={`tab ${activeTab === 'metrics' ? 'active' : ''}`}
-            onClick={() => setActiveTab('metrics')}
-          >
-            📊 Metrics (10min)
           </button>
         </div>
 
@@ -682,10 +675,6 @@ function Dashboard() {
 
         {activeTab === 'nftables' && (
           <NFTablesManager />
-        )}
-
-        {activeTab === 'metrics' && (
-          <MetricsView />
         )}
         </div>
 

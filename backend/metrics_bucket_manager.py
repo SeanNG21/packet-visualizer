@@ -6,8 +6,7 @@ Chức năng:
 - Tự động tạo bucket mỗi 10 phút
 - Flush bucket cuối cùng khi disable (dù <10 phút)
 - Sử dụng delta thay vì cumulative
-- AUTO SYNC: Tự động lưu vào 3 bảng:
-  + realtime_timeseries_metrics (epoch timestamps)
+- DIRECT SAVE: Lưu trực tiếp vào aggregator tables (không qua sync):
   + packet_metrics_10m (UTC datetimes)
   + verdict_metrics_10m (UTC datetimes)
 """
@@ -17,7 +16,6 @@ from datetime import datetime
 from typing import Dict, Optional
 
 from models import db
-from realtime_timeseries_models import RealtimeTimeseriesMetric
 from metrics_models import PacketMetrics10m, VerdictMetrics10m
 
 
@@ -177,29 +175,13 @@ class MetricsBucketManager:
             print(f"[MetricsBucketManager] Skipping empty bucket [{datetime.fromtimestamp(bucket_start).isoformat()} - {datetime.fromtimestamp(bucket_end).isoformat()}]")
             return
 
-        # Create database records
+        # Create database records - DIRECT to aggregator tables
         with app_context.app_context():
-            # 1. Save to realtime_timeseries_metrics (existing behavior)
-            metric = RealtimeTimeseriesMetric(
-                source=self.source,
-                bucket_start_ts=int(bucket_start),
-                bucket_end_ts=int(bucket_end),
-                total_packets=packets_delta,
-                verdict_accept=verdict_deltas.get('ACCEPT', 0),
-                verdict_drop=verdict_deltas.get('DROP', 0),
-                verdict_queue=verdict_deltas.get('QUEUE', 0),
-                verdict_continue=verdict_deltas.get('CONTINUE', 0),
-                verdict_stolen=verdict_deltas.get('STOLEN', 0),
-                verdict_break=verdict_deltas.get('BREAK', 0),
-                verdict_return=verdict_deltas.get('RETURN', 0)
-            )
-            db.session.add(metric)
-
-            # 2. Save to packet_metrics_10m (aggregator table) - AUTO SYNC!
+            # Convert epoch to UTC datetime
             bucket_start_dt = datetime.utcfromtimestamp(bucket_start)
             bucket_end_dt = datetime.utcfromtimestamp(bucket_end)
 
-            # Check if bucket already exists
+            # 1. Save to packet_metrics_10m
             packet_metric = PacketMetrics10m.query.filter_by(
                 bucket_start=bucket_start_dt
             ).first()
@@ -218,7 +200,7 @@ class MetricsBucketManager:
                 )
                 db.session.add(packet_metric)
 
-            # 3. Save to verdict_metrics_10m (aggregator table) - AUTO SYNC!
+            # 2. Save to verdict_metrics_10m
             verdict_metric = VerdictMetrics10m.query.filter_by(
                 bucket_start=bucket_start_dt
             ).first()
@@ -257,12 +239,11 @@ class MetricsBucketManager:
             # Commit all changes
             db.session.commit()
 
-            print(f"[MetricsBucketManager] ✓ Flushed bucket to ALL tables:")
+            print(f"[MetricsBucketManager] ✓ Flushed bucket (DIRECT to aggregator):")
             print(f"  Time: [{datetime.utcfromtimestamp(bucket_start).isoformat()} - {datetime.utcfromtimestamp(bucket_end).isoformat()}] UTC")
             print(f"  Duration: {bucket_end - bucket_start:.1f}s")
             print(f"  Packets: {packets_delta}")
             print(f"  Verdicts: ACCEPT={verdict_deltas['ACCEPT']} DROP={verdict_deltas['DROP']} CONTINUE={verdict_deltas['CONTINUE']}")
-            print(f"  ✅ Saved to: realtime_timeseries_metrics")
             print(f"  ✅ Saved to: packet_metrics_10m")
             print(f"  ✅ Saved to: verdict_metrics_10m")
 
