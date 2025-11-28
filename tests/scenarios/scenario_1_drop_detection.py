@@ -470,6 +470,9 @@ class DBServerMonitoringTest:
     def generate_random_source_traffic(self, count: int) -> Tuple[int, int]:
         """Generate traffic with random source IPs using hping3 --rand-source
 
+        Note: --rand-source has overhead (generating random IP for each packet).
+        Using slower interval (u10000 = 10ms) to reduce packet loss.
+
         Returns:
             Tuple of (packets_sent, estimated_unique_ips)
         """
@@ -477,7 +480,7 @@ class DBServerMonitoringTest:
 
         cmd = [
             "sudo", "ip", "netns", "exec", self.att_ns,
-            "hping3", "-c", str(count), "-i", "u5000",
+            "hping3", "-c", str(count), "-i", "u10000",  # 10ms instead of 5ms
             "--rand-source",  # Random source IP for each packet
             "-S", "-p", str(self.db_port), self.db_server_ip
         ]
