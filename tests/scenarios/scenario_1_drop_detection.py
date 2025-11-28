@@ -566,7 +566,7 @@ class DBServerMonitoringTest:
             # Use nftables counters as source of truth
             return {
                 'total_packets': nft_accept + nft_drop,
-                'unique_ips': nft_drop,  # Estimate: each random IP packet is unique
+                'unique_ips': 1 + nft_drop,  # 1 whitelist IP (accepts) + random IPs (drops)
                 'verdict_counts': {
                     'ACCEPT': nft_accept,
                     'DROP': nft_drop
