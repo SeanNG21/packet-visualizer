@@ -21,6 +21,8 @@ from discovery.btf_skb_discoverer import BTFSKBDiscoverer
 from integrations.nftables_manager import NFTablesManager
 from models import db, User
 from auth import init_default_user, authenticate_user, create_tokens, token_required, change_password
+from metrics_api import register_metrics_api
+from realtime_timeseries_api import register_realtime_metrics_api
 
 try:
     from bcc import BPF
@@ -612,17 +614,33 @@ class PacketTrace:
                         'comm': event['comm']
                     })
                 elif trace_type in ['chain_exit', 'rule_eval', 'hook_exit']:
+                    # FIX: Filter out nested chain_exit (depth > 0) to clean up JSON output
+                    # Only keep: main chain_exit (depth=0), all rule_eval, and hook_exit
+                    if trace_type == 'chain_exit' and event.get('chain_depth', 0) > 0:
+                        continue  # Skip nested chain exits (only keep main chain exit)
                     nft_events.append(event)
 
+            # FIX: Branch detection - check ALL events, not just last 3
             branch = "UNKNOWN"
             if self.direction == "Inbound":
-                last_layers = [e.get('layer', '') for e in sorted_events[-3:]]
-                if any('INPUT' in layer or 'Local Delivery' in layer for layer in last_layers):
+                # Check ALL function_call events for layer information
+                all_layers = [e.get('layer', '') for e in sorted_events if e.get('trace_type') == 'function_call']
+
+                # Check for INPUT/Local Delivery in ALL events
+                if any('INPUT' in layer or 'Local Delivery' in layer for layer in all_layers):
                     branch = "LOCAL_DELIVERY"
-                elif any('FORWARD' in layer for layer in last_layers):
+                elif any('FORWARD' in layer for layer in all_layers):
                     branch = "FORWARD"
                 else:
-                    branch = "LOCAL_DELIVERY"
+                    # Fallback: Check nft_events hooks
+                    nft_hooks = [e.get('hook') for e in sorted_events
+                                if e.get('trace_type') in ['chain_exit', 'hook_exit', 'rule_eval']]
+                    if 1 in nft_hooks:  # Hook 1 = INPUT
+                        branch = "LOCAL_DELIVERY"
+                    elif 2 in nft_hooks:  # Hook 2 = FORWARD
+                        branch = "FORWARD"
+                    else:
+                        branch = "LOCAL_DELIVERY"  # Default for Inbound
             elif self.direction == "Outbound":
                 branch = "OUTPUT"
 
@@ -637,6 +655,7 @@ class PacketTrace:
                 'first_seen': self.first_seen,
                 'last_seen': self.last_seen,
                 'duration_ns': self.last_seen - self.first_seen,
+                'direction': self.direction or 'Unknown',  # ADD: Export direction for debugging
                 'branch': branch,
                 'functions_path': self.functions_called,
                 'unique_functions': self.unique_functions,
@@ -1095,9 +1114,33 @@ class TraceSession:
             if skb_addr == 0:
                 return
 
+            # FIX: Detect direction BEFORE creating packet_key to prevent OUTPUT/INPUT merge
+            direction = "Unknown"
+
+            if event.event_type == 0:  # Function call event
+                # Detect function name and direction first
+                func_name = kallsyms.lookup(event.func_ip)
+                if not func_name:
+                    func_name = event.function_name.decode('utf-8', errors='ignore').strip()
+                if not func_name:
+                    func_name = f"unknown_{hex(event.func_ip)}"
+
+                if func_name in FUNCTION_TO_LAYER:
+                    base_layer = FUNCTION_TO_LAYER[func_name]
+                    layer = refine_layer_by_hook(func_name, base_layer, event.hook)
+                    direction = detect_packet_direction(func_name, layer)
+            elif event.event_type in [1, 2, 3]:  # NFT events
+                # Detect direction from hook
+                if event.hook in [0, 1, 2]:  # PREROUTING, INPUT, FORWARD
+                    direction = 'Inbound'
+                elif event.hook in [3, 4]:   # OUTPUT, POSTROUTING
+                    direction = 'Outbound'
+
+            # Create packet_key WITH direction
             packet_key = self._make_packet_key(
                 skb_addr, event.src_ip, event.dst_ip,
-                event.src_port, event.dst_port, event.protocol
+                event.src_port, event.dst_port, event.protocol,
+                direction  # CRITICAL: Add direction to prevent loopback merge
             )
 
             if packet_key not in self.packet_traces:
@@ -1105,16 +1148,14 @@ class TraceSession:
                     skb_addr=skb_addr, first_seen=event.timestamp,
                     last_seen=event.timestamp, events=[], mode="full"
                 )
+                # DEBUG: Log new trace creation
+                if self.total_events % 100 == 0:  # Log every 100 events to reduce noise
+                    print(f"[DEBUG] New trace: key={packet_key[:80]}... direction={direction}")
 
             trace = self.packet_traces[packet_key]
 
             if event.event_type == 0:
-                func_name = kallsyms.lookup(event.func_ip)
-                if not func_name:
-                    func_name = event.function_name.decode('utf-8', errors='ignore').strip()
-                if not func_name:
-                    func_name = f"unknown_{hex(event.func_ip)}"
-
+                # func_name already detected above
                 self.events_by_func[func_name] += 1
 
                 # MEMORY LEAK FIX: Limit events_by_func dict size
@@ -1126,7 +1167,7 @@ class TraceSession:
                 if func_name in FUNCTION_TO_LAYER:
                     base_layer = FUNCTION_TO_LAYER[func_name]
                     layer = refine_layer_by_hook(func_name, base_layer, event.hook)
-                    direction = detect_packet_direction(func_name, layer)
+                    # direction already detected above
                     self.stats_by_direction_layer[direction][layer] += 1
 
                 universal_event = UniversalEvent(
@@ -1219,8 +1260,10 @@ class TraceSession:
                     except Exception as e:
                         pass
 
-                if event.event_type == 1:
-                    if event.verdict in [0, 2]:
+                # FIX: Only complete trace on main chain exit (depth=0), not nested chains
+                if event.event_type == 1:  # chain_exit
+                    # Only complete on DROP/STOLEN verdict AND main chain (depth=0)
+                    if event.verdict in [0, 2] and event.chain_depth == 0:
                         if packet_key in self.packet_traces:
                             self._add_completed_trace(trace)
                             del self.packet_traces[packet_key]
@@ -1237,16 +1280,21 @@ class TraceSession:
         return skb_addr
 
     def _make_packet_key(self, skb_addr: int, src_ip: int, dst_ip: int,
-                         src_port: int, dst_port: int, protocol: int) -> str:
+                         src_port: int, dst_port: int, protocol: int,
+                         direction: str = "Unknown") -> str:
         """
-        Create composite key for packet identification using 5-tuple + skb_addr.
-        This prevents different packets from being merged when kernel reuses SKB addresses.
+        CRITICAL FIX: Add direction to prevent OUTPUT/INPUT loopback packet merge.
 
-        Format: {skb_addr}:{protocol}:{src_ip}:{src_port}:{dst_ip}:{dst_port}
-        Fallback: If packet info not available (0.0.0.0:0), use just skb_addr
+        Create composite key for packet identification using 5-tuple + skb_addr + direction.
+        This prevents:
+        1. Different packets from being merged when kernel reuses SKB addresses
+        2. OUTPUT and INPUT paths of same loopback packet from being merged
+
+        Format: {skb_addr}:{protocol}:{src_ip}:{src_port}:{dst_ip}:{dst_port}:{direction}
+        Fallback: If packet info not available (0.0.0.0:0), use skb_addr:direction
         """
         if src_ip == 0 and dst_ip == 0 and src_port == 0 and dst_port == 0:
-            return f"{skb_addr:x}"
+            return f"{skb_addr:x}:{direction}"
 
         try:
             src_ip_str = socket.inet_ntoa(struct.pack('<I', src_ip)) if src_ip else "0.0.0.0"
@@ -1255,7 +1303,8 @@ class TraceSession:
             src_ip_str = "0.0.0.0"
             dst_ip_str = "0.0.0.0"
 
-        return f"{skb_addr:x}:{protocol}:{src_ip_str}:{src_port}:{dst_ip_str}:{dst_port}"
+        # ADD direction to separate OUTPUT and INPUT paths of same packet
+        return f"{skb_addr:x}:{protocol}:{src_ip_str}:{src_port}:{dst_ip_str}:{dst_port}:{direction}"
 
     def _update_stats(self):
         now = time.time()
@@ -1408,6 +1457,10 @@ with app.app_context():
     db.create_all()
     init_default_user()
     print("[✓] Database initialized")
+
+# Register metrics API routes
+register_metrics_api(app)
+register_realtime_metrics_api(app)
 
 # ==================== AUTHENTICATION ROUTES ====================
 

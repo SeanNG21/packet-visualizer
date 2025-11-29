@@ -26,6 +26,9 @@ import ctypes as ct
 # Monitoring module
 from monitoring.alert_engine import AlertEngine
 
+# Metrics bucket manager for time-series
+from metrics_bucket_manager import MetricsBucketManager
+
 # ============================================
 # MAPPINGS AND CONSTANTS
 # ============================================
@@ -1243,6 +1246,10 @@ class RealtimeTracer:
             self.socketio.emit('alert', alert.to_dict())
 
         self.alert_engine.register_callback(alert_callback)
+
+        # Initialize metrics bucket manager for time-series
+        self.bucket_manager = None
+        self.flask_app = None  # Will be set by start() if needed
         
         if bpf_code_path:
             self.bpf_code_path = bpf_code_path
@@ -1494,11 +1501,26 @@ class RealtimeTracer:
         except Exception as e:
             print(f"[!] Error handling event: {e}")
     
-    def start(self) -> bool:
-        """Start tracing"""
+    def start(self, flask_app=None) -> bool:
+        """
+        Start tracing
+
+        Args:
+            flask_app: Flask app instance (needed for bucket manager database access)
+        """
         if not self.load_bpf():
             return False
-        
+
+        # Store flask app for bucket manager
+        self.flask_app = flask_app
+
+        # Initialize and enable bucket manager
+        if flask_app:
+            self.bucket_manager = MetricsBucketManager(source='realtime_global')
+            current_stats = self.stats.get_summary()
+            self.bucket_manager.enable(current_stats)
+            print("[✓] Metrics bucket manager enabled (10-minute buckets)")
+
         # CRITICAL FIX: Increase buffer size to prevent sample loss
         # Default: 8 pages = 32KB (too small for high traffic)
         # New: 512 pages = 2MB (can handle burst traffic)
@@ -1510,10 +1532,10 @@ class RealtimeTracer:
 
         self.poll_thread = threading.Thread(target=self._poll_loop, daemon=True)
         self.poll_thread.start()
-        
+
         self.stats_thread = threading.Thread(target=self._stats_broadcast_loop, daemon=True)
         self.stats_thread.start()
-        
+
         print("[✓] Realtime tracer started")
         return True
     
@@ -1542,6 +1564,16 @@ class RealtimeTracer:
                     self.alert_engine.check_metrics(summary)
                 except Exception as alert_error:
                     print(f"[!] AlertEngine check error: {alert_error}")
+
+                # Check and flush bucket if needed (every 10 minutes)
+                if self.bucket_manager and self.flask_app:
+                    try:
+                        flushed = self.bucket_manager.maybe_flush_bucket(summary, self.flask_app)
+                        if flushed:
+                            print("[✓] Auto-flushed 10-minute metrics bucket")
+                    except Exception as bucket_error:
+                        print(f"[!] Bucket flush error: {bucket_error}")
+
             except Exception as e:
                 print(f"[!] Stats broadcast error: {e}")
     
@@ -1553,6 +1585,15 @@ class RealtimeTracer:
 
         # MEMORY LEAK FIX: Aggressive cleanup
         print("[*] Stopping tracer and cleaning up memory...")
+
+        # Flush last metrics bucket before cleanup (IMPORTANT: must happen before stats.reset())
+        if self.bucket_manager and self.flask_app:
+            try:
+                current_stats = self.stats.get_summary()
+                self.bucket_manager.disable(current_stats, self.flask_app)
+                print("[✓] Flushed last metrics bucket on disable")
+            except Exception as e:
+                print(f"[!] Final bucket flush error: {e}")
 
         # Clear all stats before BPF cleanup
         self.func_name_cache.clear()
@@ -2474,10 +2515,11 @@ class RealtimeExtension:
         """Enable realtime tracing"""
         if self.tracer and self.tracer.running:
             return True
-        
+
         self.tracer = RealtimeTracer(self.socketio)
-        
-        if self.tracer.start():
+
+        # Pass flask app to enable metrics bucket manager
+        if self.tracer.start(flask_app=self.app):
             self.socketio.emit('status', {'enabled': True})
             return True
         else:

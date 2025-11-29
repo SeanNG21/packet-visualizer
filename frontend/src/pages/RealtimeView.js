@@ -4,6 +4,8 @@ import io from 'socket.io-client';
 import './Realtime.css';
 import PipelineNode from '../components/Pipeline/PipelineNode';
 import AlertNotification from '../components/Shared/AlertNotification';
+import PacketVolumeChart from '../components/Metrics/PacketVolumeChart';
+import VerdictTimeSeriesChart from '../components/Metrics/VerdictTimeSeriesChart';
 import { HOOK_ORDER, LAYER_ORDER, HOOK_ICONS, PIPELINE_DEFINITIONS } from '../constants/pipeline';
 
 const API_BASE = process.env.REACT_APP_API_BASE || 'http://localhost:5000/api';
@@ -289,6 +291,15 @@ function RealtimeView() {
               </div>
             </div>
           )}
+
+          {/* Time-Series Metrics Charts */}
+          <div style={{ marginTop: '24px' }}>
+            <PacketVolumeChart />
+          </div>
+
+          <div style={{ marginTop: '24px' }}>
+            <VerdictTimeSeriesChart />
+          </div>
 
           {/* NEW: Top Latency Contributors Panel */}
           {stats && stats.top_latency && stats.top_latency.length > 0 && (
