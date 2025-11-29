@@ -485,6 +485,11 @@ class DBServerMonitoringTest:
         - First octet: 1-223 (exclude 0, 127 loopback, 224-239 multicast, 240-255 reserved)
         - Other octets: 0-255
 
+        Performance optimization:
+        - Uses fire-and-forget approach (Popen without waiting)
+        - Rate: ~50 packets/second (20ms delay between packets)
+        - 500 packets = ~10 seconds total
+
         Args:
             count: Number of packets to send
 
@@ -492,13 +497,17 @@ class DBServerMonitoringTest:
             Tuple of (packets_sent, estimated_unique_ips)
         """
         import random
+        import time
 
         print(f"  ↳ Generating {count} packets with random unicast source IPs...")
         print(f"  ℹ Using manual IP generation to avoid multicast (224.0.0.0/4)")
+        print(f"  ℹ Rate: ~50 packets/second (fire-and-forget mode)")
 
         packets_sent = 0
         unique_ips_used = set()
-        failed_packets = 0
+        processes = []  # Track spawned processes
+
+        start_time = time.time()
 
         for i in range(count):
             # Generate random unicast IPv4 address
@@ -513,8 +522,7 @@ class DBServerMonitoringTest:
             unique_ips_used.add(src_ip)
 
             # Send single packet with spoofed source IP
-            # Note: Removed -i u10000 (not needed for single packet)
-            # Reduced timeout from 5s to 2s for faster execution
+            # Using Popen (fire-and-forget) instead of run (blocking)
             cmd = [
                 "sudo", "ip", "netns", "exec", self.att_ns,
                 "hping3", "-c", "1",  # Send 1 packet
@@ -524,32 +532,31 @@ class DBServerMonitoringTest:
                 self.db_server_ip
             ]
 
-            try:
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+            # Fire and forget - don't wait for completion
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
+            )
+            processes.append(proc)
+            packets_sent += 1
 
-                # Count as sent if command succeeded
-                if result.returncode == 0:
-                    packets_sent += 1
-                else:
-                    failed_packets += 1
-                    # Debug first few failures
-                    if failed_packets <= 3:
-                        print(f"    ⚠ Packet {i+1} failed (returncode={result.returncode}): {result.stderr[:100]}")
+            # Rate limiting: 50 packets/second = 20ms delay
+            time.sleep(0.02)
 
-            except subprocess.TimeoutExpired:
-                failed_packets += 1
-                if failed_packets <= 3:
-                    print(f"    ⚠ Packet {i+1} timed out after 2 seconds")
+            # Progress indicator every 100 packets
+            if (i + 1) % 100 == 0:
+                elapsed = time.time() - start_time
+                rate = (i + 1) / elapsed
+                print(f"    Progress: {i + 1}/{count} packets sent ({rate:.1f} pkt/s)...")
 
-            # Progress indicator every 50 packets (changed from 100)
-            if (i + 1) % 50 == 0:
-                print(f"    Progress: {i + 1}/{count} packets sent (success: {packets_sent}, failed: {failed_packets})...")
+        elapsed = time.time() - start_time
+        avg_rate = packets_sent / elapsed if elapsed > 0 else 0
 
         print(f"  ✓ Sent {packets_sent} packets with {len(unique_ips_used)} unique random source IPs")
-        if failed_packets > 0:
-            print(f"  ⚠ Failed packets: {failed_packets}/{count} ({(failed_packets/count*100):.1f}%)")
+        print(f"  ⏱ Transmission time: {elapsed:.2f}s (avg rate: {avg_rate:.1f} packets/s)")
         print(f"  ℹ Note: Each packet has a different unicast source IP (no multicast/loopback)")
-        print(f"  ℹ Note: Some packets may be lost due to rate limiting or buffer limits")
+        print(f"  ℹ Note: Processes spawned in fire-and-forget mode for speed")
 
         return packets_sent, len(unique_ips_used)
 
@@ -781,10 +788,10 @@ class DBServerMonitoringTest:
             # Record attack start time for latency calculation
             attack_start_ts = time.time()
 
-            attack_count = 100  # Reduced from 500 to 100 for faster execution
+            attack_count = 500  # Full attack simulation
             attack_sent, unique_ips = self.generate_random_source_traffic(attack_count)
 
-            time.sleep(5)  # Increased from 3 to 5 seconds to ensure packets are processed
+            time.sleep(5)  # Wait for packets to be processed
 
             # Get nftables counters
             print("\n--- Nftables Counters ---")
@@ -958,7 +965,7 @@ class DBServerMonitoringTest:
       - Some packets may be in flight
 
    Expected behavior: 90-95% of packets should reach nftables
-   Your result: {(nft_drop/attack_sent*100):.1f}% - This is NORMAL
+   Your result: {(nft_drop/attack_sent*100):.1f if attack_sent > 0 else 0}% - This is NORMAL
 
 3. eBPF and Network Namespace Isolation:
    - eBPF hooks in host namespace CANNOT see namespace traffic
