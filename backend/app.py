@@ -612,6 +612,10 @@ class PacketTrace:
                         'comm': event['comm']
                     })
                 elif trace_type in ['chain_exit', 'rule_eval', 'hook_exit']:
+                    # FIX: Filter out nested chain_exit (depth > 0) to clean up JSON output
+                    # Only keep: main chain_exit (depth=0), all rule_eval, and hook_exit
+                    if trace_type == 'chain_exit' and event.get('chain_depth', 0) > 0:
+                        continue  # Skip nested chain exits (only keep main chain exit)
                     nft_events.append(event)
 
             # FIX: Branch detection - check ALL events, not just last 3
