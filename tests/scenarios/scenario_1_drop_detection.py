@@ -472,41 +472,71 @@ class DBServerMonitoringTest:
         return count
 
     def generate_random_source_traffic(self, count: int) -> Tuple[int, int]:
-        """Generate traffic with random source IPs using hping3 --rand-source
+        """Generate traffic with random unicast source IPs using hping3 -a
 
-        Note: --rand-source has overhead (generating random IP for each packet).
-        Using slower interval (u10000 = 10ms) to reduce packet loss.
+        IMPORTANT: We do NOT use hping3 --rand-source because it can generate
+        multicast IPs (224.0.0.0/4) which are not valid source addresses for
+        TCP connections and may cause issues with nftables rules.
+
+        Instead, we manually generate random unicast IPv4 addresses and use
+        hping3 -a <SRC_IP> to spoof each packet's source address.
+
+        Valid source IP constraints:
+        - First octet: 1-223 (exclude 0, 127 loopback, 224-239 multicast, 240-255 reserved)
+        - Other octets: 0-255
+
+        Args:
+            count: Number of packets to send
 
         Returns:
             Tuple of (packets_sent, estimated_unique_ips)
         """
-        print(f"  ↳ Generating {count} packets with random source IPs...")
+        import random
 
-        cmd = [
-            "sudo", "ip", "netns", "exec", self.att_ns,
-            "hping3", "-c", str(count), "-i", "u10000",  # 10ms instead of 5ms
-            "--rand-source",  # Random source IP for each packet
-            "-S", "-p", str(self.db_port), self.db_server_ip
-        ]
+        print(f"  ↳ Generating {count} packets with random unicast source IPs...")
+        print(f"  ℹ Using manual IP generation to avoid multicast (224.0.0.0/4)")
 
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        packets_sent = 0
+        unique_ips_used = set()
 
-        # Parse hping3 output
-        sent = count
-        for line in result.stdout.split('\n'):
-            if 'packets transmitted' in line:
-                parts = line.split()
-                sent = int(parts[0])
-                break
+        for i in range(count):
+            # Generate random unicast IPv4 address
+            # First octet: 1-223, excluding 127 (loopback) and 224-239 (multicast)
+            valid_first_octets = list(range(1, 127)) + list(range(128, 224))
+            o1 = random.choice(valid_first_octets)
+            o2 = random.randint(0, 255)
+            o3 = random.randint(0, 255)
+            o4 = random.randint(0, 255)
 
-        print(f"  ✓ Sent {sent} packets with random source IPs")
-        print(f"  ℹ Note: Each packet has a different random source IP")
-        print(f"  ℹ Note: Actual packets may differ due to rate limiting or buffer limits")
+            src_ip = f"{o1}.{o2}.{o3}.{o4}"
+            unique_ips_used.add(src_ip)
 
-        # Estimate unique IPs (each packet should have unique IP with --rand-source)
-        estimated_unique_ips = sent
+            # Send single packet with spoofed source IP
+            cmd = [
+                "sudo", "ip", "netns", "exec", self.att_ns,
+                "hping3", "-c", "1",  # Send 1 packet
+                "-i", "u10000",  # 10ms interval
+                "-a", src_ip,  # Spoof source IP
+                "-S",  # SYN flag
+                "-p", str(self.db_port),
+                self.db_server_ip
+            ]
 
-        return sent, estimated_unique_ips
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+
+            # Count as sent if command succeeded
+            if result.returncode == 0:
+                packets_sent += 1
+
+            # Progress indicator every 100 packets
+            if (i + 1) % 100 == 0:
+                print(f"    Progress: {i + 1}/{count} packets sent...")
+
+        print(f"  ✓ Sent {packets_sent} packets with {len(unique_ips_used)} unique random source IPs")
+        print(f"  ℹ Note: Each packet has a different unicast source IP (no multicast/loopback)")
+        print(f"  ℹ Note: Some packets may be lost due to rate limiting or buffer limits")
+
+        return packets_sent, len(unique_ips_used)
 
     def get_nftables_counters(self) -> Tuple[int, int]:
         """Get nftables counter values for accept and drop rules
