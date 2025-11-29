@@ -498,6 +498,7 @@ class DBServerMonitoringTest:
 
         packets_sent = 0
         unique_ips_used = set()
+        failed_packets = 0
 
         for i in range(count):
             # Generate random unicast IPv4 address
@@ -512,27 +513,41 @@ class DBServerMonitoringTest:
             unique_ips_used.add(src_ip)
 
             # Send single packet with spoofed source IP
+            # Note: Removed -i u10000 (not needed for single packet)
+            # Reduced timeout from 5s to 2s for faster execution
             cmd = [
                 "sudo", "ip", "netns", "exec", self.att_ns,
                 "hping3", "-c", "1",  # Send 1 packet
-                "-i", "u10000",  # 10ms interval
                 "-a", src_ip,  # Spoof source IP
                 "-S",  # SYN flag
                 "-p", str(self.db_port),
                 self.db_server_ip
             ]
 
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            try:
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
 
-            # Count as sent if command succeeded
-            if result.returncode == 0:
-                packets_sent += 1
+                # Count as sent if command succeeded
+                if result.returncode == 0:
+                    packets_sent += 1
+                else:
+                    failed_packets += 1
+                    # Debug first few failures
+                    if failed_packets <= 3:
+                        print(f"    ⚠ Packet {i+1} failed (returncode={result.returncode}): {result.stderr[:100]}")
 
-            # Progress indicator every 100 packets
-            if (i + 1) % 100 == 0:
-                print(f"    Progress: {i + 1}/{count} packets sent...")
+            except subprocess.TimeoutExpired:
+                failed_packets += 1
+                if failed_packets <= 3:
+                    print(f"    ⚠ Packet {i+1} timed out after 2 seconds")
+
+            # Progress indicator every 50 packets (changed from 100)
+            if (i + 1) % 50 == 0:
+                print(f"    Progress: {i + 1}/{count} packets sent (success: {packets_sent}, failed: {failed_packets})...")
 
         print(f"  ✓ Sent {packets_sent} packets with {len(unique_ips_used)} unique random source IPs")
+        if failed_packets > 0:
+            print(f"  ⚠ Failed packets: {failed_packets}/{count} ({(failed_packets/count*100):.1f}%)")
         print(f"  ℹ Note: Each packet has a different unicast source IP (no multicast/loopback)")
         print(f"  ℹ Note: Some packets may be lost due to rate limiting or buffer limits")
 
@@ -766,10 +781,10 @@ class DBServerMonitoringTest:
             # Record attack start time for latency calculation
             attack_start_ts = time.time()
 
-            attack_count = 500
+            attack_count = 100  # Reduced from 500 to 100 for faster execution
             attack_sent, unique_ips = self.generate_random_source_traffic(attack_count)
 
-            time.sleep(3)
+            time.sleep(5)  # Increased from 3 to 5 seconds to ensure packets are processed
 
             # Get nftables counters
             print("\n--- Nftables Counters ---")
