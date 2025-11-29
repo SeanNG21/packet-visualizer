@@ -649,6 +649,7 @@ class PacketTrace:
                 'first_seen': self.first_seen,
                 'last_seen': self.last_seen,
                 'duration_ns': self.last_seen - self.first_seen,
+                'direction': self.direction or 'Unknown',  # ADD: Export direction for debugging
                 'branch': branch,
                 'functions_path': self.functions_called,
                 'unique_functions': self.unique_functions,
@@ -1141,6 +1142,9 @@ class TraceSession:
                     skb_addr=skb_addr, first_seen=event.timestamp,
                     last_seen=event.timestamp, events=[], mode="full"
                 )
+                # DEBUG: Log new trace creation
+                if self.total_events % 100 == 0:  # Log every 100 events to reduce noise
+                    print(f"[DEBUG] New trace: key={packet_key[:80]}... direction={direction}")
 
             trace = self.packet_traces[packet_key]
 
@@ -1250,8 +1254,10 @@ class TraceSession:
                     except Exception as e:
                         pass
 
-                if event.event_type == 1:
-                    if event.verdict in [0, 2]:
+                # FIX: Only complete trace on main chain exit (depth=0), not nested chains
+                if event.event_type == 1:  # chain_exit
+                    # Only complete on DROP/STOLEN verdict AND main chain (depth=0)
+                    if event.verdict in [0, 2] and event.chain_depth == 0:
                         if packet_key in self.packet_traces:
                             self._add_completed_trace(trace)
                             del self.packet_traces[packet_key]
