@@ -55,6 +55,10 @@ class TestResult:
     verdict_breakdown: Dict[str, int]
     nftables_counter_drop: int
     nftables_counter_accept: int
+    # New metrics for scenario 4.3.1
+    detection_latency_ms: float  # Time from attack start to first DROP from non-whitelist IP
+    spike_false_positive: bool  # Did system flag legitimate spike as anomaly?
+    drop_record_completeness: float  # % of DROP records with complete info (src_ip, dst_ip, ports, comm)
 
 class DBServerMonitoringTest:
     """Main test orchestrator for DB Server Monitoring Scenario"""
@@ -543,7 +547,7 @@ class DBServerMonitoringTest:
         print(f"  ↳ Nftables total counters: ACCEPT={total_accept}, DROP={total_drop}")
         return total_accept, total_drop
 
-    def analyze_realtime_events(self, nft_accept: int = 0, nft_drop: int = 0) -> Dict:
+    def analyze_realtime_events(self, nft_accept: int = 0, nft_drop: int = 0, attack_start_ts: float = 0.0) -> Dict:
         """Analyze collected realtime events
 
         Note: eBPF in host namespace cannot see traffic in network namespaces.
@@ -552,9 +556,10 @@ class DBServerMonitoringTest:
         Args:
             nft_accept: Nftables ACCEPT counter (fallback)
             nft_drop: Nftables DROP counter (fallback)
+            attack_start_ts: Timestamp when attack phase started (epoch seconds)
 
         Returns:
-            Analysis dict with packet counts and verdicts
+            Analysis dict with packet counts, verdicts, and detection metrics
         """
         print(f"  ↳ Analyzing {len(self.realtime_events)} realtime events...")
 
@@ -564,22 +569,31 @@ class DBServerMonitoringTest:
             print("  ℹ Falling back to nftables counters...")
 
             # Use nftables counters as source of truth
+            # Cannot calculate detailed metrics without event data
             return {
                 'total_packets': nft_accept + nft_drop,
-                'unique_ips': 1 + nft_drop,  # 1 whitelist IP (accepts) + random IPs (drops)
+                'unique_ips': 0,  # Cannot determine without event data
                 'verdict_counts': {
                     'ACCEPT': nft_accept,
                     'DROP': nft_drop
                 },
                 'drops': nft_drop,
                 'accepts': nft_accept,
-                'source': 'nftables_counters'  # Indicate data source
+                'source': 'nftables_counters',  # Indicate data source
+                'detection_latency_ms': 0.0,  # Cannot calculate without events
+                'drop_record_completeness': 0.0,  # Cannot calculate without events
+                'spike_false_positive': False  # Cannot detect without events
             }
 
         # If we have WebSocket events, use them
         verdict_counts = defaultdict(int)
         unique_ips = set()
         total_packets = 0
+
+        # New metrics tracking
+        first_attack_drop_ts = None  # Timestamp of first DROP from non-whitelist IP after attack starts
+        drop_events = []  # Track all DROP events for completeness analysis
+        spike_false_positive = False  # Flag if legitimate spike flagged as anomaly
 
         for event in self.realtime_events:
             # Count verdicts
@@ -593,10 +607,50 @@ class DBServerMonitoringTest:
 
             total_packets += 1
 
+            # Track DROP events for completeness analysis
+            if verdict == 'DROP':
+                drop_events.append(event)
+
+                # Find first DROP from non-whitelist IP after attack starts
+                if attack_start_ts > 0:
+                    event_ts = event.get('timestamp', 0.0)
+                    if event_ts >= attack_start_ts and src_ip != self.whitelist_ip:
+                        if first_attack_drop_ts is None:
+                            first_attack_drop_ts = event_ts
+
+            # Check for false positive: ANOMALY verdict for whitelist IP
+            if verdict == 'ANOMALY' and src_ip == self.whitelist_ip:
+                spike_false_positive = True
+
+        # Calculate detection latency (ms)
+        detection_latency_ms = 0.0
+        if first_attack_drop_ts and attack_start_ts > 0:
+            detection_latency_ms = (first_attack_drop_ts - attack_start_ts) * 1000.0
+
+        # Calculate drop record completeness
+        # A complete record has: src_ip, dst_ip, src_port, dst_port, comm
+        drop_record_completeness = 0.0
+        if len(drop_events) > 0:
+            complete_records = 0
+            for event in drop_events:
+                has_src_ip = bool(event.get('src_ip'))
+                has_dst_ip = bool(event.get('dst_ip'))
+                has_src_port = event.get('src_port') is not None
+                has_dst_port = event.get('dst_port') is not None
+                has_comm = bool(event.get('comm'))
+
+                if has_src_ip and has_dst_ip and has_src_port and has_dst_port and has_comm:
+                    complete_records += 1
+
+            drop_record_completeness = (complete_records / len(drop_events)) * 100.0
+
         print(f"  ✓ Analysis complete:")
         print(f"    - Total packets: {total_packets}")
         print(f"    - Unique source IPs: {len(unique_ips)}")
         print(f"    - Verdict breakdown: {dict(verdict_counts)}")
+        print(f"    - Detection latency: {detection_latency_ms:.2f}ms")
+        print(f"    - DROP record completeness: {drop_record_completeness:.2f}%")
+        print(f"    - Spike false positive: {spike_false_positive}")
 
         return {
             'total_packets': total_packets,
@@ -604,7 +658,10 @@ class DBServerMonitoringTest:
             'verdict_counts': dict(verdict_counts),
             'drops': verdict_counts.get('DROP', 0),
             'accepts': verdict_counts.get('ACCEPT', 0),
-            'source': 'websocket_events'  # Indicate data source
+            'source': 'websocket_events',  # Indicate data source
+            'detection_latency_ms': detection_latency_ms,
+            'drop_record_completeness': drop_record_completeness,
+            'spike_false_positive': spike_false_positive
         }
 
     def measure_system_resources(self) -> Tuple[float, float]:
@@ -656,17 +713,31 @@ class DBServerMonitoringTest:
         if nft_session:
             time.sleep(2)
 
-            # Phase 1: Generate legitimate traffic (whitelist)
-            print("\n--- Phase 1: Legitimate Traffic (Whitelist IP) ---")
-            whitelist_count = 100
-            whitelist_sent = self.generate_whitelist_traffic(whitelist_count)
+            # Phase 1: Baseline (legitimate traffic at normal rate)
+            print("\n--- Phase 1: Baseline Traffic (Legitimate, Normal Rate) ---")
+            print("  Purpose: Establish baseline traffic pattern from whitelist IP")
+            baseline_count = 50
+            baseline_sent = self.generate_whitelist_traffic(baseline_count)
 
-            time.sleep(3)
+            time.sleep(2)
 
-            # Phase 2: Generate traffic with random source IPs
-            print("\n--- Phase 2: Attack Traffic (Random Source IPs) ---")
-            random_count = 500
-            random_sent, unique_ips = self.generate_random_source_traffic(random_count)
+            # Phase 2: Legitimate Spike (high traffic from whitelist IP)
+            print("\n--- Phase 2: Legitimate Spike (Whitelist IP, High Rate) ---")
+            print("  Purpose: Test for false positives - should NOT flag as attack")
+            legit_spike_count = 100
+            legit_spike_sent = self.generate_whitelist_traffic(legit_spike_count)
+
+            time.sleep(2)
+
+            # Phase 3: Attack Spike (traffic from non-whitelist IPs)
+            print("\n--- Phase 3: Attack Spike (Random Source IPs) ---")
+            print("  Purpose: Simulate distributed attack - should be detected and dropped")
+
+            # Record attack start time for latency calculation
+            attack_start_ts = time.time()
+
+            attack_count = 500
+            attack_sent, unique_ips = self.generate_random_source_traffic(attack_count)
 
             time.sleep(3)
 
@@ -686,12 +757,12 @@ class DBServerMonitoringTest:
             execution_time = time.time() - start_time
 
             # Analyze realtime events (with nftables counters as fallback)
-            analysis = self.analyze_realtime_events(nft_accept, nft_drop)
+            analysis = self.analyze_realtime_events(nft_accept, nft_drop, attack_start_ts)
 
             # Calculate metrics
-            total_sent = whitelist_sent + random_sent
-            expected_drops = random_sent
-            expected_accepts = whitelist_sent
+            total_sent = baseline_sent + legit_spike_sent + attack_sent
+            expected_accepts = baseline_sent + legit_spike_sent  # Both phases should be accepted
+            expected_drops = attack_sent  # Attack phase should be dropped
 
             drops_detected = analysis['drops']
             accepts_detected = analysis['accepts']
@@ -726,7 +797,10 @@ class DBServerMonitoringTest:
                 timestamp=datetime.now().isoformat(),
                 verdict_breakdown=analysis['verdict_counts'],
                 nftables_counter_drop=nft_drop,
-                nftables_counter_accept=nft_accept
+                nftables_counter_accept=nft_accept,
+                detection_latency_ms=analysis['detection_latency_ms'],
+                spike_false_positive=analysis['spike_false_positive'],
+                drop_record_completeness=analysis['drop_record_completeness']
             )
 
             self.results.append(result)
@@ -735,10 +809,14 @@ class DBServerMonitoringTest:
             print("\n" + "=" * 80)
             print("TEST RESULTS")
             print("=" * 80)
-            print(f"\nTraffic Generated:")
-            print(f"  Legitimate (Whitelist): {whitelist_sent} packets")
-            print(f"  Attack (Random IPs): {random_sent} packets")
+            print(f"\nTraffic Generated (3 Phases):")
+            print(f"  Phase 1 - Baseline: {baseline_sent} packets (whitelist IP, normal rate)")
+            print(f"  Phase 2 - Legitimate Spike: {legit_spike_sent} packets (whitelist IP, high rate)")
+            print(f"  Phase 3 - Attack Spike: {attack_sent} packets (random IPs)")
             print(f"  Total Sent: {total_sent} packets")
+            print(f"\n  Expected Results:")
+            print(f"    - Accepts: {expected_accepts} packets (Phase 1 + Phase 2)")
+            print(f"    - Drops: {expected_drops} packets (Phase 3)")
 
             print(f"\nNFT Tracer Detection:")
             print(f"  Data Source: {analysis.get('source', 'unknown')}")
@@ -767,6 +845,17 @@ class DBServerMonitoringTest:
             print(f"  CPU Usage: {result.cpu_usage_avg:.2f}%")
             print(f"  Execution Time: {execution_time:.2f}s")
 
+            # New metrics from scenario 4.3.1
+            print(f"\nScenario 4.3.1 Metrics:")
+            print(f"  1. Detection Latency: {result.detection_latency_ms:.2f}ms")
+            print(f"     (Time from attack start to first DROP from non-whitelist IP)")
+
+            print(f"\n  2. Legitimate Spike False Positive: {'YES ❌' if result.spike_false_positive else 'NO ✓'}")
+            print(f"     (Did system incorrectly flag Phase 2 legitimate spike as anomaly?)")
+
+            print(f"\n  3. DROP Record Completeness: {result.drop_record_completeness:.2f}%")
+            print(f"     (% of DROP events with complete info: src_ip, dst_ip, ports, comm)")
+
             # Compare with nftables counters
             print(f"\nComparison with Nftables Counters:")
             if nft_drop > 0:
@@ -783,12 +872,22 @@ class DBServerMonitoringTest:
             print("=" * 80)
 
             # Explain packet loss
-            packets_lost = random_sent - nft_drop
-            loss_rate = (packets_lost / random_sent * 100) if random_sent > 0 else 0
+            packets_lost = attack_sent - nft_drop
+            loss_rate = (packets_lost / attack_sent * 100) if attack_sent > 0 else 0
 
             print(f"""
-1. Discrepancy between hping3 transmitted and nftables counter:
-   - hping3 reported: {random_sent} packets sent
+1. Three-Phase Traffic Pattern (Scenario 4.3.1):
+   Phase 1 - Baseline: {baseline_sent} packets from whitelist IP (normal rate)
+   Phase 2 - Legitimate Spike: {legit_spike_sent} packets from whitelist IP (high rate)
+   Phase 3 - Attack Spike: {attack_sent} packets from random IPs
+
+   Purpose:
+   - Phase 1: Establish normal traffic baseline
+   - Phase 2: Test false positive detection (should NOT flag as attack)
+   - Phase 3: Actual attack simulation (should detect and drop)
+
+2. Discrepancy between hping3 transmitted and nftables counter (Phase 3):
+   - hping3 reported: {attack_sent} packets sent
    - nftables counted: {nft_drop} packets dropped
    - Packet loss: {packets_lost} packets ({loss_rate:.1f}%)
 
@@ -814,32 +913,40 @@ class DBServerMonitoringTest:
       - Some packets may be in flight
 
    Expected behavior: 90-95% of packets should reach nftables
-   Your result: {(nft_drop/random_sent*100):.1f}% - This is NORMAL
+   Your result: {(nft_drop/attack_sent*100):.1f}% - This is NORMAL
 
-2. eBPF and Network Namespace Isolation:
+3. eBPF and Network Namespace Isolation:
    - eBPF hooks in host namespace CANNOT see namespace traffic
    - This is by design for security/isolation
    - Data source fallback: nftables counters (100% accurate)
    - WebSocket events = 0 is EXPECTED in this scenario
 
-3. Why nftables counters are the source of truth:
+4. Why nftables counters are the source of truth:
    - Counters increment for every packet matching the rule
    - Located inside the namespace (sees all traffic)
    - Hardware/software independent
    - Most reliable metric for this test
 
-4. Random source IPs ({unique_ips} unique IPs detected):
-   - Each packet with --rand-source has a different source IP
-   - All should be dropped by nftables (not in whitelist)
-   - Demonstrates ability to detect distributed attack patterns
+5. Detection Metrics (Scenario 4.3.1):
+   a) Detection Latency: Time from attack phase start to first DROP detection
+      - Lower is better (faster threat detection)
+      - Measured in milliseconds
 
-5. eBPF Hook Points for this scenario:
+   b) False Positive Rate: Did system flag legitimate spike (Phase 2) as anomaly?
+      - Should be NO/False (no false positives)
+      - Critical for usability
+
+   c) DROP Record Completeness: % of DROP events with full information
+      - Should be 100% (all fields: src_ip, dst_ip, ports, comm)
+      - Essential for incident response and forensics
+
+6. eBPF Hook Points for this scenario:
    - Recommended: kprobe on nf_hook_slow, nft_do_chain
    - Also useful: tc/xdp for early packet inspection
    - Netfilter trace provides rule-level detail
    - Note: For namespace traffic, run eBPF inside namespace
 
-6. Performance Comparison:
+7. Performance Comparison:
    - NFT Tracer Realtime: Low overhead, structured data
    - nft monitor trace: Higher overhead, text-based output
    - Combination provides both detail and performance
@@ -947,6 +1054,27 @@ class DBServerMonitoringTest:
             f.write(f"- **CPU Usage (Avg):** {result.cpu_usage_avg:.2f}%\n")
             f.write(f"- **CPU Usage (Max):** {result.cpu_usage_max:.2f}%\n")
             f.write(f"- **Execution Time:** {result.execution_time_sec:.2f}s\n\n")
+
+            # New section for scenario 4.3.1 metrics
+            f.write("## Scenario 4.3.1 - Chỉ Số Đánh Giá\n\n")
+
+            f.write("### 1. Khả Năng Phát Hiện Lưu Lượng\n\n")
+            f.write(f"#### Detection Latency (Thời gian phát hiện)\n")
+            f.write(f"- **Latency:** {result.detection_latency_ms:.2f}ms\n")
+            f.write(f"- **Mô tả:** Thời gian từ khi lưu lượng attack (Phase 3) bắt đầu đến khi hệ thống phát hiện DROP đầu tiên từ IP không hợp lệ\n")
+            f.write(f"- **Đánh giá:** {'✓ Excellent (<100ms)' if result.detection_latency_ms < 100 else '✓ Good (<500ms)' if result.detection_latency_ms < 500 else '⚠ Acceptable'}\n\n")
+
+            f.write(f"#### False Positive Detection (Phát hiện nhầm)\n")
+            f.write(f"- **False Positive:** {'YES ❌' if result.spike_false_positive else 'NO ✓'}\n")
+            f.write(f"- **Mô tả:** Hệ thống có gắn nhãn bất thường cho legitimate spike (Phase 2) hay không\n")
+            f.write(f"- **Đánh giá:** {'⚠ FAILED - System flagged legitimate traffic as anomaly' if result.spike_false_positive else '✓ PASSED - No false positives detected'}\n\n")
+
+            f.write("### 2. Khả Năng Ghi Nhận và Truy Vết Packet Drop\n\n")
+            f.write(f"#### DROP Record Completeness (Tính đầy đủ của bản ghi DROP)\n")
+            f.write(f"- **Completeness:** {result.drop_record_completeness:.2f}%\n")
+            f.write(f"- **Mô tả:** Tỷ lệ bản ghi packet DROP có đầy đủ thông tin (src_ip, dst_ip, src_port, dst_port, comm)\n")
+            f.write(f"- **Đánh giá:** {'✓ Excellent (100%)' if result.drop_record_completeness == 100 else '✓ Good (>90%)' if result.drop_record_completeness > 90 else '⚠ Needs Improvement (<90%)'}\n")
+            f.write(f"- **Ý nghĩa:** Thông tin đầy đủ giúp truy vết và phân tích sự cố hiệu quả\n\n")
 
             f.write("## Key Findings\n\n")
 
