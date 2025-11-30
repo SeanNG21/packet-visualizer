@@ -153,42 +153,208 @@ const PacketDetail = ({ packet, onClose }) => {
     </div>
   );
 
-  const renderFunctionFlow = () => (
-    <div className="detail-section">
-      <h4>Function Call Flow</h4>
-      {packet.analysis?.flow_summary && packet.analysis.flow_summary.length > 0 ? (
-        <div className="flow-layers">
-          {packet.analysis.flow_summary.map((layer, idx) => (
-            <div key={idx} className="flow-layer">
-              <div className="layer-header">{layer.layer}</div>
-              <div className="layer-functions">
-                {layer.functions.map((func, fidx) => (
-                  <div key={fidx} className="function-item">
-                    <span className="function-arrow">→</span>
-                    <span className="function-name">{func}</span>
+  const renderFunctionFlow = () => {
+    // Merge function events and NFT events into a single timeline
+    const functionEvents = (packet.events || []).map(event => ({
+      ...event,
+      event_type: 'function',
+      timestamp: event.timestamp
+    }));
+
+    const nftEvents = (packet.nft_events || []).map(event => ({
+      ...event,
+      event_type: 'nft',
+      timestamp: event.timestamp
+    }));
+
+    // Combine and sort by timestamp
+    const timeline = [...functionEvents, ...nftEvents].sort((a, b) => a.timestamp - b.timestamp);
+
+    const verdictMap = {
+      0: 'DROP', 1: 'ACCEPT', 2: 'STOLEN',
+      3: 'QUEUE', 4: 'REPEAT', 5: 'STOP',
+      '-1': 'JUMP', '-2': 'GOTO', '-3': 'RETURN'
+    };
+
+    const hookMap = {
+      0: 'PREROUTING',
+      1: 'INPUT',
+      2: 'FORWARD',
+      3: 'OUTPUT',
+      4: 'POSTROUTING'
+    };
+
+    const getVerdictStr = (verdict) => {
+      if (typeof verdict === 'string') return verdict;
+      if (typeof verdict === 'number') return verdictMap[verdict] || `UNKNOWN(${verdict})`;
+      return 'N/A';
+    };
+
+    const getHookStr = (hook) => {
+      if (hook === undefined || hook === null) return 'N/A';
+      return hookMap[hook] || `HOOK_${hook}`;
+    };
+
+    return (
+      <div className="detail-section">
+        <h4>Packet Journey Timeline</h4>
+        <div className="timeline-info">
+          <div className="timeline-stats">
+            <span className="stat-item">
+              <span className="stat-label">Total Events:</span>
+              <span className="stat-value">{timeline.length}</span>
+            </span>
+            <span className="stat-item">
+              <span className="stat-label">Function Calls:</span>
+              <span className="stat-value">{functionEvents.length}</span>
+            </span>
+            <span className="stat-item">
+              <span className="stat-label">NFT Events:</span>
+              <span className="stat-value">{nftEvents.length}</span>
+            </span>
+          </div>
+        </div>
+
+        {timeline.length > 0 ? (
+          <div className="unified-timeline">
+            {timeline.map((event, idx) => {
+              const isFunction = event.event_type === 'function';
+              const isNFT = event.event_type === 'nft';
+
+              return (
+                <div key={idx} className={`timeline-event ${event.event_type}-event`}>
+                  <div className="timeline-marker">
+                    <div className={`timeline-dot ${event.event_type}`}>
+                      {isFunction ? '🔧' : '🛡️'}
+                    </div>
+                    {idx < timeline.length - 1 && <div className="timeline-line"></div>}
                   </div>
-                ))}
+
+                  <div className="timeline-content">
+                    <div className="timeline-header">
+                      <div className="timeline-type-badge">
+                        <span className={`badge event-type-badge ${event.event_type}`}>
+                          {isFunction ? 'FUNCTION' : 'NFT'}
+                        </span>
+                        {isFunction && event.layer && (
+                          <span className="badge layer-badge">{event.layer}</span>
+                        )}
+                        {isNFT && event.trace_type && (
+                          <span className="badge trace-type-badge">{event.trace_type}</span>
+                        )}
+                        {isNFT && event.verdict && (
+                          <span className={`badge verdict verdict-${getVerdictStr(event.verdict).toLowerCase()}`}>
+                            {getVerdictStr(event.verdict)}
+                          </span>
+                        )}
+                      </div>
+                      <span className="timeline-timestamp">{formatTimestamp(event.timestamp)}</span>
+                    </div>
+
+                    <div className="timeline-details">
+                      {isFunction ? (
+                        <>
+                          <div className="timeline-main-info">
+                            <span className="function-arrow">→</span>
+                            <span className="function-name">{event.function}</span>
+                          </div>
+                          <div className="timeline-meta">
+                            {event.layer && (
+                              <span className="meta-item">
+                                <span className="meta-label">Layer:</span>
+                                <span className="meta-value">{event.layer}</span>
+                              </span>
+                            )}
+                            <span className="meta-item">
+                              <span className="meta-label">CPU:</span>
+                              <span className="meta-value">{event.cpu_id}</span>
+                            </span>
+                            {event.comm && (
+                              <span className="meta-item">
+                                <span className="meta-label">Process:</span>
+                                <span className="meta-value">{event.comm}</span>
+                              </span>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="timeline-main-info">
+                            <span className="nft-icon">🛡️</span>
+                            <span className="nft-action">{event.trace_type || 'NFT Event'}</span>
+                            {event.verdict && (
+                              <>
+                                <span className="arrow">→</span>
+                                <span className={`verdict-text verdict-${getVerdictStr(event.verdict).toLowerCase()}`}>
+                                  {getVerdictStr(event.verdict)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <div className="timeline-meta">
+                            {event.hook !== undefined && (
+                              <span className="meta-item">
+                                <span className="meta-label">Hook:</span>
+                                <span className="meta-value">{getHookStr(event.hook)}</span>
+                              </span>
+                            )}
+                            {event.rule_handle !== undefined && event.rule_handle !== 0 && (
+                              <span className="meta-item">
+                                <span className="meta-label">Rule:</span>
+                                <span className="meta-value">#{event.rule_handle}</span>
+                              </span>
+                            )}
+                            {event.chain_depth !== undefined && (
+                              <span className="meta-item">
+                                <span className="meta-label">Chain Depth:</span>
+                                <span className="meta-value">{event.chain_depth}</span>
+                              </span>
+                            )}
+                            <span className="meta-item">
+                              <span className="meta-label">CPU:</span>
+                              <span className="meta-value">{event.cpu_id}</span>
+                            </span>
+                            {event.comm && (
+                              <span className="meta-item">
+                                <span className="meta-label">Process:</span>
+                                <span className="meta-value">{event.comm}</span>
+                              </span>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="no-timeline-data">
+            <div className="no-data-icon">📊</div>
+            <h5>No Timeline Data</h5>
+            <p>No function calls or NFT events were recorded for this packet</p>
+
+            {/* Show function path if available */}
+            {packet.functions_path && packet.functions_path.length > 0 && (
+              <div className="function-path-fallback">
+                <h6>Function Path (Summary)</h6>
+                <div className="function-list">
+                  {packet.functions_path.map((func, idx) => (
+                    <div key={idx} className="function-item">
+                      <span className="function-index">{idx + 1}</span>
+                      <span className="function-arrow">→</span>
+                      <span className="function-name">{func}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="function-list">
-          {packet.functions_path && packet.functions_path.length > 0 ? (
-            packet.functions_path.map((func, idx) => (
-              <div key={idx} className="function-item">
-                <span className="function-index">{idx + 1}</span>
-                <span className="function-arrow">→</span>
-                <span className="function-name">{func}</span>
-              </div>
-            ))
-          ) : (
-            <p className="no-data">No function calls recorded</p>
-          )}
-        </div>
-      )}
-    </div>
-  );
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderVerdictChain = () => (
     <div className="detail-section">
@@ -380,7 +546,12 @@ const PacketDetail = ({ packet, onClose }) => {
           className={`tab ${activeTab === 'functions' ? 'active' : ''}`}
           onClick={() => setActiveTab('functions')}
         >
-          Function Flow
+          Timeline
+          {((packet.events && packet.events.length > 0) || (packet.nft_events && packet.nft_events.length > 0)) && (
+            <span className="tab-badge">
+              {(packet.events?.length || 0) + (packet.nft_events?.length || 0)}
+            </span>
+          )}
         </button>
         <button
           className={`tab ${activeTab === 'verdict' ? 'active' : ''}`}
