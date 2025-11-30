@@ -34,6 +34,9 @@ from collections import defaultdict
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Import report generator
+from helpers.report_generator import ReportGenerator
+
 @dataclass
 class TestResult:
     """Test result data structure"""
@@ -93,6 +96,12 @@ class DBServerMonitoringTest:
         self.realtime_events = []
         self.sio = None
         self.connected = False
+
+        # Analysis results
+        self.analysis = {}
+
+        # Report generator
+        self.report_gen = ReportGenerator(self.results_dir)
 
     def login(self):
         """Login to get access token"""
@@ -425,7 +434,21 @@ class DBServerMonitoringTest:
         """Stop NFT Tracer session and get results"""
         print("  ↳ Stopping NFT Tracer session...")
 
-        # Stop session
+        # Get statistics BEFORE stopping (while session is still active)
+        print("  ↳ Fetching session statistics from API...")
+        stats_response = requests.get(
+            f"{self.nft_tracer_api}/sessions/{session_id}/stats",
+            headers=self.get_auth_headers()
+        )
+
+        api_stats = {}
+        if stats_response.status_code == 200:
+            api_stats = stats_response.json()
+            print(f"  ✓ Retrieved API stats: {api_stats.get('total_events', 0)} events")
+        else:
+            print(f"  ⚠ Could not fetch stats: {stats_response.text[:100]}")
+
+        # Now stop session
         response = requests.delete(
             f"{self.nft_tracer_api}/sessions/{session_id}",
             headers=self.get_auth_headers()
@@ -433,20 +456,10 @@ class DBServerMonitoringTest:
 
         if response.status_code != 200:
             print(f"  ✗ Failed to stop session: {response.text}")
-            return {}
+            return api_stats
 
-        # Get statistics
-        stats_response = requests.get(
-            f"{self.nft_tracer_api}/sessions/{session_id}/stats",
-            headers=self.get_auth_headers()
-        )
-
-        if stats_response.status_code == 200:
-            stats = stats_response.json()
-            print(f"  ✓ NFT Tracer session stopped")
-            return stats
-        else:
-            return {}
+        print(f"  ✓ NFT Tracer session stopped")
+        return api_stats
 
     def generate_whitelist_traffic(self, count: int) -> int:
         """Generate legitimate traffic from whitelist IP"""
@@ -599,26 +612,113 @@ class DBServerMonitoringTest:
         print(f"  ↳ Nftables total counters: ACCEPT={total_accept}, DROP={total_drop}")
         return total_accept, total_drop
 
-    def analyze_realtime_events(self, nft_accept: int = 0, nft_drop: int = 0, attack_start_ts: float = 0.0) -> Dict:
+    def analyze_realtime_events(self, nft_accept: int = 0, nft_drop: int = 0, attack_start_ts: float = 0.0, api_stats: Dict = None) -> Dict:
         """Analyze collected realtime events
 
         Note: eBPF in host namespace cannot see traffic in network namespaces.
-        This method falls back to nftables counters when WebSocket events are not available.
+        This method uses API stats as primary source and WebSocket events for detailed analysis.
 
         Args:
             nft_accept: Nftables ACCEPT counter (fallback)
             nft_drop: Nftables DROP counter (fallback)
             attack_start_ts: Timestamp when attack phase started (epoch seconds)
+            api_stats: Stats from API (primary source)
 
         Returns:
             Analysis dict with packet counts, verdicts, and detection metrics
         """
         print(f"  ↳ Analyzing {len(self.realtime_events)} realtime events...")
 
+        # Use API stats as primary source if available
+        if api_stats and api_stats.get('total_events', 0) > 0:
+            print(f"  ℹ Using API stats as primary source ({api_stats.get('total_events', 0)} events)")
+
+            # Extract verdict counts from API
+            # API may have different field names, try common patterns
+            verdict_counts = {}
+
+            # Try to extract verdicts from API stats
+            if 'verdict_counts' in api_stats:
+                verdict_counts = api_stats['verdict_counts']
+            elif 'verdicts' in api_stats:
+                verdict_counts = api_stats['verdicts']
+            else:
+                # Fallback: construct from nftables counters
+                verdict_counts = {
+                    'ACCEPT': nft_accept,
+                    'DROP': nft_drop
+                }
+
+            # Extract unique IPs if available
+            unique_ips_count = api_stats.get('unique_ips', 0) or api_stats.get('unique_sources', 0)
+
+            # If we have WebSocket events, use them to enhance the data
+            detection_latency_ms = 0.0
+            drop_record_completeness = 0.0
+            spike_false_positive = False
+
+            if len(self.realtime_events) > 0:
+                print(f"  ℹ Enhancing with {len(self.realtime_events)} WebSocket events for detailed metrics")
+
+                # Process WebSocket events for detailed metrics
+                drop_events = []
+                first_attack_drop_ts = None
+
+                for event in self.realtime_events:
+                    verdict = event.get('verdict', 'UNKNOWN')
+                    src_ip = event.get('src_ip', '')
+
+                    # Track DROP events for completeness analysis
+                    if verdict == 'DROP':
+                        drop_events.append(event)
+
+                        # Find first DROP from non-whitelist IP after attack starts
+                        if attack_start_ts > 0:
+                            event_ts = event.get('timestamp', 0.0)
+                            if event_ts >= attack_start_ts and src_ip != self.whitelist_ip:
+                                if first_attack_drop_ts is None:
+                                    first_attack_drop_ts = event_ts
+
+                    # Check for false positive: ANOMALY verdict for whitelist IP
+                    if verdict == 'ANOMALY' and src_ip == self.whitelist_ip:
+                        spike_false_positive = True
+
+                # Calculate detection latency
+                if first_attack_drop_ts and attack_start_ts > 0:
+                    detection_latency_ms = (first_attack_drop_ts - attack_start_ts) * 1000.0
+
+                # Calculate drop record completeness
+                if len(drop_events) > 0:
+                    complete_records = 0
+                    for event in drop_events:
+                        has_src_ip = bool(event.get('src_ip'))
+                        has_dst_ip = bool(event.get('dst_ip'))
+                        has_src_port = event.get('src_port') is not None
+                        has_dst_port = event.get('dst_port') is not None
+                        has_comm = bool(event.get('comm'))
+
+                        if has_src_ip and has_dst_ip and has_src_port and has_dst_port and has_comm:
+                            complete_records += 1
+
+                    drop_record_completeness = (complete_records / len(drop_events)) * 100.0
+
+                print(f"  ✓ Enhanced metrics: latency={detection_latency_ms:.2f}ms, completeness={drop_record_completeness:.1f}%")
+
+            return {
+                'total_packets': api_stats.get('total_events', nft_accept + nft_drop),
+                'unique_ips': unique_ips_count,
+                'verdict_counts': verdict_counts,
+                'drops': verdict_counts.get('DROP', 0) or nft_drop,
+                'accepts': verdict_counts.get('ACCEPT', 0) or nft_accept,
+                'source': 'api_stats',  # Indicate data source
+                'detection_latency_ms': detection_latency_ms,
+                'drop_record_completeness': drop_record_completeness,
+                'spike_false_positive': spike_false_positive
+            }
+
         # Check if we have WebSocket events
         if len(self.realtime_events) == 0:
-            print("  ⚠ No WebSocket events received (eBPF cannot see namespace traffic)")
-            print("  ℹ Falling back to nftables counters...")
+            print("  ⚠ No WebSocket events and no API stats - falling back to nftables counters")
 
             # Use nftables counters as source of truth
             # Cannot calculate detailed metrics without event data
@@ -717,24 +817,58 @@ class DBServerMonitoringTest:
         }
 
     def measure_system_resources(self) -> Tuple[float, float]:
-        """Measure CPU and memory usage"""
-        result = subprocess.run(
-            ["top", "-bn1"],
-            capture_output=True, text=True
-        )
+        """Measure CPU and memory usage of NFT Tracer backend process
 
-        # Parse CPU usage
-        for line in result.stdout.split('\n'):
-            if 'Cpu(s)' in line:
-                # Extract idle percentage and calculate usage
-                parts = line.split(',')
-                for part in parts:
-                    if 'id' in part:
-                        idle = float(part.split()[0])
-                        cpu_usage = 100.0 - idle
-                        return cpu_usage, 0.0
+        Returns:
+            Tuple of (cpu_percent, memory_mb)
+        """
+        try:
+            import psutil
 
-        return 0.0, 0.0
+            # Find NFT Tracer backend process (Python running app.py)
+            backend_process = None
+            for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
+                try:
+                    cmdline = proc.info.get('cmdline', [])
+                    if cmdline and 'app.py' in ' '.join(cmdline) and 'backend' in ' '.join(cmdline):
+                        backend_process = proc
+                        break
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+
+            if backend_process:
+                # Measure CPU and memory of backend process
+                cpu_percent = backend_process.cpu_percent(interval=0.1)
+                memory_mb = backend_process.memory_info().rss / (1024 * 1024)
+
+                return cpu_percent, memory_mb
+            else:
+                print("  ⚠ Could not find NFT Tracer backend process")
+                return 0.0, 0.0
+
+        except ImportError:
+            print("  ⚠ psutil not available, using system-wide CPU")
+            # Fallback to system-wide CPU measurement
+            result = subprocess.run(
+                ["top", "-bn1"],
+                capture_output=True, text=True
+            )
+
+            # Parse CPU usage
+            for line in result.stdout.split('\n'):
+                if 'Cpu(s)' in line:
+                    # Extract idle percentage and calculate usage
+                    parts = line.split(',')
+                    for part in parts:
+                        if 'id' in part:
+                            idle = float(part.split()[0])
+                            cpu_usage = 100.0 - idle
+                            return cpu_usage, 0.0
+
+            return 0.0, 0.0
+        except Exception as e:
+            print(f"  ⚠ Error measuring resources: {e}")
+            return 0.0, 0.0
 
     def run_test_scenario(self):
         """Run the main test scenario"""
@@ -799,8 +933,8 @@ class DBServerMonitoringTest:
             print(f"  Nftables ACCEPT counter: {nft_accept}")
             print(f"  Nftables DROP counter: {nft_drop}")
 
-            # Stop NFT Tracer
-            stats = self.stop_nft_tracer(nft_session)
+            # Stop NFT Tracer and get API stats
+            api_stats = self.stop_nft_tracer(nft_session)
 
             # Disconnect WebSocket
             self.disconnect_websocket()
@@ -808,8 +942,11 @@ class DBServerMonitoringTest:
             cpu_after, _ = self.measure_system_resources()
             execution_time = time.time() - start_time
 
-            # Analyze realtime events (with nftables counters as fallback)
-            analysis = self.analyze_realtime_events(nft_accept, nft_drop, attack_start_ts)
+            # Analyze realtime events (with API stats as primary source, nftables as fallback)
+            analysis = self.analyze_realtime_events(nft_accept, nft_drop, attack_start_ts, api_stats)
+
+            # Store analysis for report generation
+            self.analysis = analysis
 
             # Calculate metrics
             total_sent = baseline_sent + legit_spike_sent + attack_sent
@@ -926,6 +1063,7 @@ class DBServerMonitoringTest:
             # Explain packet loss
             packets_lost = attack_sent - nft_drop
             loss_rate = (packets_lost / attack_sent * 100) if attack_sent > 0 else 0
+            actual_rate = (nft_drop / attack_sent * 100) if attack_sent > 0 else 0
 
             print(f"""
 1. Three-Phase Traffic Pattern (Scenario 4.3.1):
@@ -965,7 +1103,7 @@ class DBServerMonitoringTest:
       - Some packets may be in flight
 
    Expected behavior: 90-95% of packets should reach nftables
-   Your result: {(nft_drop/attack_sent*100):.1f if attack_sent > 0 else 0}% - This is NORMAL
+   Your result: {actual_rate:.1f}% - This is NORMAL
 
 3. eBPF and Network Namespace Isolation:
    - eBPF hooks in host namespace CANNOT see namespace traffic
@@ -1008,41 +1146,86 @@ class DBServerMonitoringTest:
         # Stop nft monitor trace
         self.stop_nft_monitor_trace(trace_proc)
 
-    def save_results(self):
-        """Save results to JSON file"""
-        print("\n[5/6] Saving results...")
+    def save_results(self, analysis: Dict = None):
+        """Save results to multiple formats using ReportGenerator
 
-        output_file = os.path.join(self.results_dir, "scenario_1_results.json")
+        Args:
+            analysis: Analysis results from analyze_realtime_events
+        """
+        print("\n[5/6] Saving results and generating reports...")
 
         # Ensure directory exists
         os.makedirs(self.results_dir, exist_ok=True)
 
-        # Save detailed results
-        results_data = {
-            'scenario': 'DB Server Monitoring with Nftables Whitelist',
-            'timestamp': datetime.now().isoformat(),
-            'configuration': {
-                'db_server_ip': self.db_server_ip,
-                'db_port': self.db_port,
-                'whitelist_ip': self.whitelist_ip,
-                'namespace_db': self.db_ns,
-                'namespace_attacker': self.att_ns
-            },
-            'results': [asdict(r) for r in self.results],
-            'realtime_events_count': len(self.realtime_events)
+        # Configuration dict
+        config = {
+            'db_server_ip': self.db_server_ip,
+            'db_port': self.db_port,
+            'whitelist_ip': self.whitelist_ip,
+            'namespace_db': self.db_ns,
+            'namespace_attacker': self.att_ns
         }
 
-        with open(output_file, 'w') as f:
-            json.dump(results_data, f, indent=2)
+        # Detailed data for JSON export
+        detailed_data = {
+            'scenario': 'Scenario 4.3.1 - DB Server Monitoring with Nftables Whitelist',
+            'timestamp': datetime.now().isoformat(),
+            'configuration': config,
+            'results': [asdict(r) for r in self.results],
+            'realtime_events_count': len(self.realtime_events),
+            'analysis': analysis or {}
+        }
 
-        print(f"  ✓ Results saved to {output_file}")
+        # 1. Export detailed JSON
+        self.report_gen.export_detailed_json(
+            detailed_data,
+            "scenario_1_detailed.json"
+        )
 
-        # Also save realtime events for detailed analysis
+        # 2. Export CSV for Excel/Google Sheets
+        self.report_gen.export_to_csv(
+            self.results,
+            "scenario_1_metrics.csv",
+            "Scenario 4.3.1"
+        )
+
+        # 3. Export statistics table CSV
+        self.report_gen.generate_statistics_table_csv(
+            self.results,
+            "scenario_1_statistics.csv"
+        )
+
+        # 4. Generate HTML report with charts
+        self.report_gen.generate_html_report(
+            self.results,
+            config,
+            analysis or {},
+            "Scenario 4.3.1 - DB Server Monitoring",
+            "scenario_1_report.html"
+        )
+
+        # 5. Generate Markdown summary
+        self.report_gen.generate_markdown_summary(
+            self.results,
+            config,
+            "Scenario 4.3.1 - DB Server Monitoring",
+            "scenario_1_summary.md"
+        )
+
+        # 6. Also save realtime events for detailed analysis
         events_file = os.path.join(self.results_dir, "scenario_1_realtime_events.json")
         with open(events_file, 'w') as f:
             json.dump(self.realtime_events, f, indent=2)
 
         print(f"  ✓ Realtime events saved to {events_file}")
+
+        print("\n  📊 Generated Reports:")
+        print(f"     • JSON (detailed):  scenario_1_detailed.json")
+        print(f"     • CSV (metrics):    scenario_1_metrics.csv")
+        print(f"     • CSV (statistics): scenario_1_statistics.csv")
+        print(f"     • HTML (with charts): scenario_1_report.html")
+        print(f"     • Markdown (summary): scenario_1_summary.md")
+        print(f"     • JSON (events):    scenario_1_realtime_events.json")
 
     def cleanup_environment(self):
         """Cleanup test environment"""
@@ -1056,119 +1239,6 @@ class DBServerMonitoringTest:
 
         print("  ✓ Cleanup complete\n")
 
-    def generate_comparison_report(self):
-        """Generate a comparison report"""
-        print("\n" + "=" * 80)
-        print("GENERATING COMPARISON REPORT")
-        print("=" * 80)
-
-        if not self.results:
-            print("No results to report")
-            return
-
-        result = self.results[0]
-
-        # Create markdown report
-        report_file = os.path.join(self.results_dir, "scenario_1_report.md")
-
-        with open(report_file, 'w') as f:
-            f.write("# DB Server Monitoring Test Report\n\n")
-            f.write(f"**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
-
-            f.write("## Test Configuration\n\n")
-            f.write(f"- **DB Server IP:** {self.db_server_ip}\n")
-            f.write(f"- **DB Port:** {self.db_port}\n")
-            f.write(f"- **Whitelist IP:** {self.whitelist_ip}\n")
-            f.write(f"- **Test Duration:** {result.execution_time_sec:.2f}s\n\n")
-
-            f.write("## Traffic Summary\n\n")
-            f.write(f"- **Total Packets Sent:** {result.packets_sent}\n")
-            f.write(f"- **Expected Accepts:** {result.accepts_expected}\n")
-            f.write(f"- **Expected Drops:** {result.drops_expected}\n")
-            f.write(f"- **Unique Source IPs:** {result.unique_source_ips}\n\n")
-
-            f.write("## Detection Results\n\n")
-            f.write(f"- **Total Packets Detected:** {result.packets_detected}\n")
-            f.write(f"- **Drops Detected:** {result.drops_detected}\n")
-            f.write(f"- **Accepts Detected:** {result.accepts_detected}\n")
-            f.write(f"- **Overall Accuracy:** {result.detection_accuracy:.2f}%\n\n")
-
-            f.write("## Verdict Breakdown\n\n")
-            for verdict, count in result.verdict_breakdown.items():
-                f.write(f"- **{verdict}:** {count}\n")
-            f.write("\n")
-
-            f.write("## Nftables Counters\n\n")
-            f.write(f"- **ACCEPT Counter:** {result.nftables_counter_accept}\n")
-            f.write(f"- **DROP Counter:** {result.nftables_counter_drop}\n\n")
-
-            f.write("## Performance Metrics\n\n")
-            f.write(f"- **CPU Usage (Avg):** {result.cpu_usage_avg:.2f}%\n")
-            f.write(f"- **CPU Usage (Max):** {result.cpu_usage_max:.2f}%\n")
-            f.write(f"- **Execution Time:** {result.execution_time_sec:.2f}s\n\n")
-
-            # New section for scenario 4.3.1 metrics
-            f.write("## Scenario 4.3.1 - Chỉ Số Đánh Giá\n\n")
-
-            f.write("### 1. Khả Năng Phát Hiện Lưu Lượng\n\n")
-            f.write(f"#### Detection Latency (Thời gian phát hiện)\n")
-            f.write(f"- **Latency:** {result.detection_latency_ms:.2f}ms\n")
-            f.write(f"- **Mô tả:** Thời gian từ khi lưu lượng attack (Phase 3) bắt đầu đến khi hệ thống phát hiện DROP đầu tiên từ IP không hợp lệ\n")
-            f.write(f"- **Đánh giá:** {'✓ Excellent (<100ms)' if result.detection_latency_ms < 100 else '✓ Good (<500ms)' if result.detection_latency_ms < 500 else '⚠ Acceptable'}\n\n")
-
-            f.write(f"#### False Positive Detection (Phát hiện nhầm)\n")
-            f.write(f"- **False Positive:** {'YES ❌' if result.spike_false_positive else 'NO ✓'}\n")
-            f.write(f"- **Mô tả:** Hệ thống có gắn nhãn bất thường cho legitimate spike (Phase 2) hay không\n")
-            f.write(f"- **Đánh giá:** {'⚠ FAILED - System flagged legitimate traffic as anomaly' if result.spike_false_positive else '✓ PASSED - No false positives detected'}\n\n")
-
-            f.write("### 2. Khả Năng Ghi Nhận và Truy Vết Packet Drop\n\n")
-            f.write(f"#### DROP Record Completeness (Tính đầy đủ của bản ghi DROP)\n")
-            f.write(f"- **Completeness:** {result.drop_record_completeness:.2f}%\n")
-            f.write(f"- **Mô tả:** Tỷ lệ bản ghi packet DROP có đầy đủ thông tin (src_ip, dst_ip, src_port, dst_port, comm)\n")
-            f.write(f"- **Đánh giá:** {'✓ Excellent (100%)' if result.drop_record_completeness == 100 else '✓ Good (>90%)' if result.drop_record_completeness > 90 else '⚠ Needs Improvement (<90%)'}\n")
-            f.write(f"- **Ý nghĩa:** Thông tin đầy đủ giúp truy vết và phân tích sự cố hiệu quả\n\n")
-
-            f.write("## Key Findings\n\n")
-
-            drop_accuracy = (result.drops_detected / result.drops_expected * 100) if result.drops_expected > 0 else 0
-            accept_accuracy = (result.accepts_detected / result.accepts_expected * 100) if result.accepts_expected > 0 else 0
-
-            f.write(f"1. **Drop Detection Accuracy:** {drop_accuracy:.2f}%\n")
-            f.write(f"   - NFT Tracer detected {result.drops_detected} out of {result.drops_expected} expected drops\n\n")
-
-            f.write(f"2. **Accept Detection Accuracy:** {accept_accuracy:.2f}%\n")
-            f.write(f"   - NFT Tracer detected {result.accepts_detected} out of {result.accepts_expected} expected accepts\n\n")
-
-            f.write(f"3. **Random IP Detection:**\n")
-            f.write(f"   - Detected {result.unique_source_ips} unique source IPs\n")
-            f.write(f"   - Demonstrates capability to track distributed attacks\n\n")
-
-            f.write(f"4. **Comparison with Nftables:**\n")
-            if result.nftables_counter_drop > 0:
-                nft_comparison = (result.drops_detected / result.nftables_counter_drop) * 100
-                f.write(f"   - NFT Tracer: {result.drops_detected} drops\n")
-                f.write(f"   - Nftables Counter: {result.nftables_counter_drop} drops\n")
-                f.write(f"   - Detection Rate: {nft_comparison:.2f}%\n\n")
-
-            f.write("## Conclusions\n\n")
-            f.write("This test demonstrates NFT Tracer's ability to:\n")
-            f.write("- Monitor DB server access with whitelist-based firewall\n")
-            f.write("- Detect and track packets from multiple random source IPs\n")
-            f.write("- Provide realtime visibility into firewall decisions\n")
-            f.write("- Maintain low CPU overhead during operation\n")
-            f.write("- Accurately correlate with nftables counter values\n\n")
-
-            f.write("## Recommendations\n\n")
-            f.write("1. Use NFT Tracer for realtime monitoring of critical services\n")
-            f.write("2. Combine with nft monitor trace for detailed rule analysis\n")
-            f.write("3. Set up alerts for spikes in DROP counts or unique source IPs\n")
-            f.write("4. Regularly review verdict breakdown to identify attack patterns\n")
-
-        print(f"  ✓ Report generated: {report_file}")
-        print(f"\nTo view the report:")
-        print(f"  cat {report_file}")
-        print(f"  # or")
-        print(f"  less {report_file}")
 
 def main():
     """Main entry point"""
@@ -1194,11 +1264,8 @@ def main():
         # Run test
         tester.run_test_scenario()
 
-        # Save results
-        tester.save_results()
-
-        # Generate report
-        tester.generate_comparison_report()
+        # Save results and generate all reports
+        tester.save_results(analysis=tester.analysis)
 
     except KeyboardInterrupt:
         print("\n\n⚠ Test interrupted by user")
@@ -1214,15 +1281,27 @@ def main():
     print("\n" + "=" * 80)
     print("SCENARIO 1 COMPLETE")
     print("=" * 80)
-    print("\nResults saved to:")
-    print(f"  - {os.path.join(tester.results_dir, 'scenario_1_results.json')}")
-    print(f"  - {os.path.join(tester.results_dir, 'scenario_1_realtime_events.json')}")
-    print(f"  - {os.path.join(tester.results_dir, 'scenario_1_report.md')}")
-    print(f"  - {os.path.join(tester.results_dir, 'nft_monitor_trace.log')}")
-    print("\nNext steps:")
-    print("  1. Review the detailed report")
-    print("  2. Analyze realtime events for patterns")
-    print("  3. Compare with nft monitor trace output")
+    print("\n📊 All reports have been generated in:", tester.results_dir)
+    print("\nGenerated files:")
+    print("  📄 Reports for viewing:")
+    print(f"     • HTML Report (with charts):  scenario_1_report.html")
+    print(f"     • Markdown Summary:           scenario_1_summary.md")
+    print("\n  📊 Data files for analysis:")
+    print(f"     • Detailed JSON:              scenario_1_detailed.json")
+    print(f"     • Metrics CSV (Excel):        scenario_1_metrics.csv")
+    print(f"     • Statistics CSV (Excel):     scenario_1_statistics.csv")
+    print(f"     • Realtime Events:            scenario_1_realtime_events.json")
+    print(f"     • NFT Monitor Trace:          nft_monitor_trace.log")
+    print("\n🌐 To view HTML report:")
+    print(f"  Open in browser: file://{os.path.join(tester.results_dir, 'scenario_1_report.html')}")
+    print("\n📈 To import to Excel/Google Sheets:")
+    print(f"  1. Open scenario_1_metrics.csv for test results")
+    print(f"  2. Open scenario_1_statistics.csv for detailed statistics")
+    print("\n✅ Next steps:")
+    print("  1. Open HTML report for interactive charts")
+    print("  2. Import CSV files to spreadsheet for custom analysis")
+    print("  3. Review detailed JSON for programmatic access")
+    print("  4. Analyze realtime events for attack patterns")
 
 
 if __name__ == "__main__":

@@ -23,8 +23,7 @@ function Dashboard() {
   const [newSession, setNewSession] = useState({
     id: '',
     mode: 'full',
-    filter: '',
-    maxFunctions: 30
+    filter: ''
   });
   const [selectedSession, setSelectedSession] = useState(null);
   const [sessionStats, setSessionStats] = useState(null);
@@ -141,11 +140,10 @@ function Dashboard() {
       await axios.post(`${API_BASE}/sessions`, {
         session_id: sessionId,
         mode: newSession.mode,
-        pcap_filter: newSession.filter,
-        max_functions: newSession.maxFunctions
+        pcap_filter: newSession.filter
       });
-      
-      setNewSession({ id: '', mode: 'full', filter: '', maxFunctions: 30 });
+
+      setNewSession({ id: '', mode: 'full', filter: '' });
       loadSessions();
       setActiveTab('sessions');
     } catch (err) {
@@ -309,23 +307,6 @@ function Dashboard() {
                     ))}
                   </select>
                 </div>
-
-                {newSession.mode === 'full' && (
-                  <div className="form-group">
-                    <label>Max Functions</label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="100"
-                      value={newSession.maxFunctions}
-                      onChange={(e) => setNewSession({...newSession, maxFunctions: parseInt(e.target.value)})}
-                    />
-                    <small>Số lượng kernel functions được trace (1-100)</small>
-                    {newSession.maxFunctions > 50 && (
-                      <small className="warning">⚠️ Số lượng lớn có thể gây overhead cao</small>
-                    )}
-                  </div>
-                )}
 
                 <button
                   className="btn btn-primary"
