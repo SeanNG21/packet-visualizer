@@ -434,7 +434,21 @@ class DBServerMonitoringTest:
         """Stop NFT Tracer session and get results"""
         print("  ↳ Stopping NFT Tracer session...")
 
-        # Stop session
+        # Get statistics BEFORE stopping (while session is still active)
+        print("  ↳ Fetching session statistics from API...")
+        stats_response = requests.get(
+            f"{self.nft_tracer_api}/sessions/{session_id}/stats",
+            headers=self.get_auth_headers()
+        )
+
+        api_stats = {}
+        if stats_response.status_code == 200:
+            api_stats = stats_response.json()
+            print(f"  ✓ Retrieved API stats: {api_stats.get('total_events', 0)} events")
+        else:
+            print(f"  ⚠ Could not fetch stats: {stats_response.text[:100]}")
+
+        # Now stop session
         response = requests.delete(
             f"{self.nft_tracer_api}/sessions/{session_id}",
             headers=self.get_auth_headers()
@@ -442,20 +456,10 @@ class DBServerMonitoringTest:
 
         if response.status_code != 200:
             print(f"  ✗ Failed to stop session: {response.text}")
-            return {}
+            return api_stats
 
-        # Get statistics
-        stats_response = requests.get(
-            f"{self.nft_tracer_api}/sessions/{session_id}/stats",
-            headers=self.get_auth_headers()
-        )
-
-        if stats_response.status_code == 200:
-            stats = stats_response.json()
-            print(f"  ✓ NFT Tracer session stopped")
-            return stats
-        else:
-            return {}
+        print(f"  ✓ NFT Tracer session stopped")
+        return api_stats
 
     def generate_whitelist_traffic(self, count: int) -> int:
         """Generate legitimate traffic from whitelist IP"""
@@ -608,26 +612,61 @@ class DBServerMonitoringTest:
         print(f"  ↳ Nftables total counters: ACCEPT={total_accept}, DROP={total_drop}")
         return total_accept, total_drop
 
-    def analyze_realtime_events(self, nft_accept: int = 0, nft_drop: int = 0, attack_start_ts: float = 0.0) -> Dict:
+    def analyze_realtime_events(self, nft_accept: int = 0, nft_drop: int = 0, attack_start_ts: float = 0.0, api_stats: Dict = None) -> Dict:
         """Analyze collected realtime events
 
         Note: eBPF in host namespace cannot see traffic in network namespaces.
-        This method falls back to nftables counters when WebSocket events are not available.
+        This method uses API stats as primary source and WebSocket events for detailed analysis.
 
         Args:
             nft_accept: Nftables ACCEPT counter (fallback)
             nft_drop: Nftables DROP counter (fallback)
             attack_start_ts: Timestamp when attack phase started (epoch seconds)
+            api_stats: Stats from API (primary source)
 
         Returns:
             Analysis dict with packet counts, verdicts, and detection metrics
         """
         print(f"  ↳ Analyzing {len(self.realtime_events)} realtime events...")
 
+        # Use API stats as primary source if available
+        if api_stats and api_stats.get('total_events', 0) > 0:
+            print(f"  ℹ Using API stats as primary source ({api_stats.get('total_events', 0)} events)")
+
+            # Extract verdict counts from API
+            # API may have different field names, try common patterns
+            verdict_counts = {}
+
+            # Try to extract verdicts from API stats
+            if 'verdict_counts' in api_stats:
+                verdict_counts = api_stats['verdict_counts']
+            elif 'verdicts' in api_stats:
+                verdict_counts = api_stats['verdicts']
+            else:
+                # Fallback: construct from nftables counters
+                verdict_counts = {
+                    'ACCEPT': nft_accept,
+                    'DROP': nft_drop
+                }
+
+            # Extract unique IPs if available
+            unique_ips_count = api_stats.get('unique_ips', 0) or api_stats.get('unique_sources', 0)
+
+            return {
+                'total_packets': api_stats.get('total_events', nft_accept + nft_drop),
+                'unique_ips': unique_ips_count,
+                'verdict_counts': verdict_counts,
+                'drops': verdict_counts.get('DROP', 0) or nft_drop,
+                'accepts': verdict_counts.get('ACCEPT', 0) or nft_accept,
+                'source': 'api_stats',  # Indicate data source
+                'detection_latency_ms': 0.0,  # Cannot calculate without event timestamps
+                'drop_record_completeness': 0.0,  # Cannot calculate without event details
+                'spike_false_positive': False  # Cannot detect without event details
+            }
+
         # Check if we have WebSocket events
         if len(self.realtime_events) == 0:
-            print("  ⚠ No WebSocket events received (eBPF cannot see namespace traffic)")
-            print("  ℹ Falling back to nftables counters...")
+            print("  ⚠ No WebSocket events and no API stats - falling back to nftables counters")
 
             # Use nftables counters as source of truth
             # Cannot calculate detailed metrics without event data
@@ -808,8 +847,8 @@ class DBServerMonitoringTest:
             print(f"  Nftables ACCEPT counter: {nft_accept}")
             print(f"  Nftables DROP counter: {nft_drop}")
 
-            # Stop NFT Tracer
-            stats = self.stop_nft_tracer(nft_session)
+            # Stop NFT Tracer and get API stats
+            api_stats = self.stop_nft_tracer(nft_session)
 
             # Disconnect WebSocket
             self.disconnect_websocket()
@@ -817,8 +856,8 @@ class DBServerMonitoringTest:
             cpu_after, _ = self.measure_system_resources()
             execution_time = time.time() - start_time
 
-            # Analyze realtime events (with nftables counters as fallback)
-            analysis = self.analyze_realtime_events(nft_accept, nft_drop, attack_start_ts)
+            # Analyze realtime events (with API stats as primary source, nftables as fallback)
+            analysis = self.analyze_realtime_events(nft_accept, nft_drop, attack_start_ts, api_stats)
 
             # Store analysis for report generation
             self.analysis = analysis
