@@ -114,3 +114,13 @@ out/
 # OS FILES
 #######################
 Thumbs.db
+
+#######################
+# TEST RESULTS
+#######################
+# Test output directories
+tests/results/test_reports/
+tests/results/charts/
+
+# Test log files
+tests/results/*.log
