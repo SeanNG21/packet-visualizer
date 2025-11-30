@@ -400,39 +400,78 @@
 }
 
 .verdict-dot {
-  width: 16px;
-  height: 16px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   border: 3px solid #1a1a1a;
   z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.1);
+  transition: all 0.3s ease;
+}
+
+.verdict-step:hover .verdict-dot {
+  transform: scale(1.15);
+  box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.15), 0 4px 16px rgba(0, 0, 0, 0.4);
 }
 
 .verdict-dot.verdict-accept {
-  background-color: #4caf50;
+  background: linear-gradient(135deg, #66bb6a, #4caf50);
+  box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.3);
+}
+
+.verdict-step:hover .verdict-dot.verdict-accept {
+  box-shadow: 0 0 0 5px rgba(76, 175, 80, 0.4), 0 4px 16px rgba(76, 175, 80, 0.3);
 }
 
 .verdict-dot.verdict-drop {
-  background-color: #f44336;
+  background: linear-gradient(135deg, #ef5350, #f44336);
+  box-shadow: 0 0 0 3px rgba(244, 67, 54, 0.3);
+}
+
+.verdict-step:hover .verdict-dot.verdict-drop {
+  box-shadow: 0 0 0 5px rgba(244, 67, 54, 0.4), 0 4px 16px rgba(244, 67, 54, 0.3);
 }
 
 .verdict-dot.verdict-jump,
 .verdict-dot.verdict-goto {
-  background-color: #ff9800;
+  background: linear-gradient(135deg, #ffa726, #ff9800);
+  box-shadow: 0 0 0 3px rgba(255, 152, 0, 0.3);
+}
+
+.verdict-step:hover .verdict-dot.verdict-jump,
+.verdict-step:hover .verdict-dot.verdict-goto {
+  box-shadow: 0 0 0 5px rgba(255, 152, 0, 0.4), 0 4px 16px rgba(255, 152, 0, 0.3);
 }
 
 .verdict-dot.verdict-return {
-  background-color: #ffc107;
+  background: linear-gradient(135deg, #ffca28, #ffc107);
+  box-shadow: 0 0 0 3px rgba(255, 193, 7, 0.3);
 }
 
-.verdict-dot.verdict-stolen {
-  background-color: #9c27b0;
+.verdict-step:hover .verdict-dot.verdict-return {
+  box-shadow: 0 0 0 5px rgba(255, 193, 7, 0.4), 0 4px 16px rgba(255, 193, 7, 0.3);
+}
+
+.verdict-dot.verdict-stolen,
+.verdict-dot.verdict-queue {
+  background: linear-gradient(135deg, #ab47bc, #9c27b0);
+  box-shadow: 0 0 0 3px rgba(156, 39, 176, 0.3);
+}
+
+.verdict-step:hover .verdict-dot.verdict-stolen,
+.verdict-step:hover .verdict-dot.verdict-queue {
+  box-shadow: 0 0 0 5px rgba(156, 39, 176, 0.4), 0 4px 16px rgba(156, 39, 176, 0.3);
 }
 
 .verdict-line {
-  width: 2px;
+  width: 3px;
   flex: 1;
-  background-color: #444;
-  margin-top: 4px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.05));
+  margin-top: 8px;
 }
 
 .verdict-content {
@@ -445,6 +484,15 @@
   justify-content: space-between;
   align-items: center;
   margin-bottom: 10px;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.verdict-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .verdict-badge {
@@ -1010,6 +1058,30 @@
 .function-path-fallback .function-item {
   background: rgba(37, 37, 37, 0.8);
   padding: 8px 12px;
+}
+
+/* NFT Verdict Timeline Styles */
+.nft-verdict-timeline {
+  margin-top: 20px;
+}
+
+.nft-verdict-timeline .timeline-stats {
+  margin-bottom: 24px;
+  padding: 16px 20px;
+  background: linear-gradient(135deg, rgba(156, 39, 176, 0.1), rgba(171, 71, 188, 0.05));
+  border-radius: 8px;
+  border: 1px solid rgba(156, 39, 176, 0.3);
+  display: flex;
+  justify-content: center;
+}
+
+.mono-small {
+  font-family: 'Courier New', monospace;
+  font-size: 11px;
+  background: rgba(0, 0, 0, 0.3);
+  padding: 2px 6px;
+  border-radius: 3px;
+  color: #00e5ff;
 }
 
 /* Responsive */

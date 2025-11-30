@@ -356,122 +356,8 @@ const PacketDetail = ({ packet, onClose }) => {
     );
   };
 
-  const renderVerdictChain = () => (
-    <div className="detail-section">
-      <h4>Verdict Chain</h4>
-
-      {packet.analysis?.drop_reason && (
-        <div className="drop-reason alert alert-danger">
-          <strong>Drop Reason:</strong>
-          <p>{packet.analysis.drop_reason.reason}</p>
-          <div className="drop-details">
-            <span><strong>Hook:</strong> {packet.analysis.drop_reason.hook}</span>
-            <span><strong>Chain:</strong> {packet.analysis.drop_reason.chain}</span>
-            <span><strong>Table:</strong> {packet.analysis.drop_reason.table}</span>
-          </div>
-        </div>
-      )}
-
-      {packet.analysis?.verdict_chain && packet.analysis.verdict_chain.length > 0 ? (
-        <div className="verdict-timeline">
-          {packet.analysis.verdict_chain.map((verdict, idx) => (
-            <div key={idx} className="verdict-step">
-              <div className="verdict-marker">
-                <div className={`verdict-dot verdict-${verdict.verdict?.toLowerCase()}`}></div>
-                {idx < packet.analysis.verdict_chain.length - 1 && (
-                  <div className="verdict-line"></div>
-                )}
-              </div>
-              <div className="verdict-content">
-                <div className="verdict-header">
-                  <span className={`verdict-badge verdict-${verdict.verdict?.toLowerCase()}`}>
-                    {verdict.verdict}
-                  </span>
-                  <span className="verdict-time">{formatTimestamp(verdict.timestamp)}</span>
-                </div>
-                <div className="verdict-info">
-                  <span><strong>Type:</strong> {verdict.type}</span>
-                  {verdict.hook && <span><strong>Hook:</strong> {verdict.hook}</span>}
-                  {verdict.chain && <span><strong>Chain:</strong> {verdict.chain}</span>}
-                  {verdict.table && <span><strong>Table:</strong> {verdict.table}</span>}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <p className="no-data">No verdict information available</p>
-      )}
-
-      {packet.analysis?.jump_goto_chain && packet.analysis.jump_goto_chain.length > 0 && (
-        <div className="jump-goto-section">
-          <h5>Jump/Goto Chain</h5>
-          <div className="jump-list">
-            {packet.analysis.jump_goto_chain.map((jump, idx) => (
-              <div key={idx} className="jump-item">
-                <span className="jump-source">{jump.source_chain}</span>
-                <span className="jump-arrow">
-                  {jump.verdict_type === 'JUMP' ? '⇢' : '⇒'}
-                </span>
-                <span className="jump-target">{jump.target_chain}</span>
-                <span className="jump-type badge">{jump.verdict_type}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-
-  const renderEvents = () => {
-    const eventsList = packet.events || packet.all_events || [];
-    const eventsCount = packet.all_events_count || eventsList.length || 0;
-
-    return (
-      <div className="detail-section">
-        <h4>Function Call Events ({eventsCount})</h4>
-        <div className="events-list">
-          {eventsList.length > 0 ? (
-            eventsList.map((event, idx) => (
-            <div key={idx} className={`event-item event-${event.trace_type || 'function_call'}`}>
-              <div className="event-header">
-                <span className="event-type badge">{event.trace_type || 'function_call'}</span>
-                <span className="event-time">{formatTimestamp(event.timestamp)}</span>
-              </div>
-              <div className="event-details">
-                {(!event.trace_type && event.function) && (
-                  <>
-                    <span><strong>Function:</strong> {event.function}</span>
-                    {event.layer && <span><strong>Layer:</strong> {event.layer}</span>}
-                    <span><strong>CPU:</strong> {event.cpu_id}</span>
-                    {event.comm && <span><strong>Comm:</strong> {event.comm}</span>}
-                  </>
-                )}
-
-                {event.trace_type === 'function_call' && (
-                  <>
-                    <span><strong>Function:</strong> {event.function}</span>
-                    {event.layer && <span><strong>Layer:</strong> {event.layer}</span>}
-                    {event.direction && <span><strong>Direction:</strong> {event.direction}</span>}
-                    <span><strong>CPU:</strong> {event.cpu_id}</span>
-                    {event.length && <span><strong>Length:</strong> {event.length}</span>}
-                    {event.comm && <span><strong>Comm:</strong> {event.comm}</span>}
-                  </>
-                )}
-              </div>
-            </div>
-          ))
-        ) : (
-          <p className="no-data">No function call events recorded</p>
-        )}
-      </div>
-    </div>
-    );
-  };
-
-  const renderNFTEvents = () => {
+  const renderVerdictChain = () => {
     const nftEventsList = packet.nft_events || [];
-    const nftEventsCount = packet.nft_events_count || nftEventsList.length || 0;
 
     const verdictMap = {
       0: 'DROP', 1: 'ACCEPT', 2: 'STOLEN',
@@ -500,35 +386,112 @@ const PacketDetail = ({ packet, onClose }) => {
 
     return (
       <div className="detail-section">
-        <h4>NFTables Trace Events ({nftEventsCount})</h4>
-        <div className="events-list">
-          {nftEventsList.length > 0 ? (
-            nftEventsList.map((event, idx) => (
-              <div key={idx} className={`event-item event-${event.trace_type || 'nft_event'}`}>
-                <div className="event-header">
-                  <span className="event-type badge">{event.trace_type || 'nft_event'}</span>
-                  <span className="event-time">{formatTimestamp(event.timestamp)}</span>
+        <h4>NFT Verdict Timeline</h4>
+
+        {packet.analysis?.drop_reason && (
+          <div className="drop-reason alert alert-danger">
+            <strong>Drop Reason:</strong>
+            <p>{packet.analysis.drop_reason.reason}</p>
+            <div className="drop-details">
+              <span><strong>Hook:</strong> {packet.analysis.drop_reason.hook}</span>
+              <span><strong>Chain:</strong> {packet.analysis.drop_reason.chain}</span>
+              <span><strong>Table:</strong> {packet.analysis.drop_reason.table}</span>
+            </div>
+          </div>
+        )}
+
+        {/* NFT Events Timeline */}
+        {nftEventsList.length > 0 ? (
+          <div className="nft-verdict-timeline">
+            <div className="timeline-stats">
+              <span className="stat-item">
+                <span className="stat-label">Total NFT Events:</span>
+                <span className="stat-value">{nftEventsList.length}</span>
+              </span>
+            </div>
+
+            <div className="verdict-timeline">
+              {nftEventsList.map((event, idx) => (
+                <div key={idx} className="verdict-step">
+                  <div className="verdict-marker">
+                    <div className={`verdict-dot verdict-${getVerdictStr(event.verdict).toLowerCase()}`}>
+                      🛡️
+                    </div>
+                    {idx < nftEventsList.length - 1 && (
+                      <div className="verdict-line"></div>
+                    )}
+                  </div>
+                  <div className="verdict-content">
+                    <div className="verdict-header">
+                      <div className="verdict-badges">
+                        <span className="event-type badge trace-type-badge">
+                          {event.trace_type || 'NFT Event'}
+                        </span>
+                        <span className={`verdict-badge verdict-${getVerdictStr(event.verdict).toLowerCase()}`}>
+                          {getVerdictStr(event.verdict)}
+                        </span>
+                      </div>
+                      <span className="verdict-time">{formatTimestamp(event.timestamp)}</span>
+                    </div>
+                    <div className="verdict-info">
+                      {event.hook !== undefined && (
+                        <span><strong>Hook:</strong> {getHookStr(event.hook)}</span>
+                      )}
+                      {event.verdict_code !== undefined && (
+                        <span><strong>Verdict Code:</strong> {event.verdict_code}</span>
+                      )}
+                      {event.verdict_raw !== undefined && (
+                        <span><strong>Verdict Raw:</strong> {event.verdict_raw}</span>
+                      )}
+                      {event.pf !== undefined && (
+                        <span><strong>Protocol Family:</strong> {event.pf}</span>
+                      )}
+                      {event.chain_depth !== undefined && (
+                        <span><strong>Chain Depth:</strong> {event.chain_depth}</span>
+                      )}
+                      {event.rule_seq !== undefined && event.rule_seq !== 0 && (
+                        <span><strong>Rule Seq:</strong> {event.rule_seq}</span>
+                      )}
+                      {event.rule_handle !== undefined && event.rule_handle !== 0 && (
+                        <span><strong>Rule Handle:</strong> #{event.rule_handle}</span>
+                      )}
+                      <span><strong>CPU:</strong> {event.cpu_id}</span>
+                      {event.comm && (
+                        <span><strong>Process:</strong> {event.comm}</span>
+                      )}
+                      {event.chain_addr && (
+                        <span><strong>Chain Addr:</strong> <code className="mono-small">{event.chain_addr}</code></span>
+                      )}
+                      {event.expr_addr && (
+                        <span><strong>Expr Addr:</strong> <code className="mono-small">{event.expr_addr}</code></span>
+                      )}
+                    </div>
+                  </div>
                 </div>
-                <div className="event-details">
-                  <span><strong>Verdict:</strong> <span className={`verdict verdict-${getVerdictStr(event.verdict).toLowerCase()}`}>{getVerdictStr(event.verdict)}</span></span>
-                  <span><strong>Verdict Code:</strong> {event.verdict_code ?? 'N/A'}</span>
-                  {event.verdict_raw !== undefined && <span><strong>Verdict Raw:</strong> {event.verdict_raw}</span>}
-                  {event.hook !== undefined && <span><strong>Hook:</strong> {getHookStr(event.hook)}</span>}
-                  {event.pf !== undefined && <span><strong>Protocol Family:</strong> {event.pf}</span>}
-                  {event.chain_depth !== undefined && <span><strong>Chain Depth:</strong> {event.chain_depth}</span>}
-                  {event.chain_addr && <span><strong>Chain Addr:</strong> {event.chain_addr}</span>}
-                  {event.rule_seq !== undefined && event.rule_seq !== 0 && <span><strong>Rule Seq:</strong> {event.rule_seq}</span>}
-                  {event.rule_handle !== undefined && event.rule_handle !== 0 && <span><strong>Rule Handle:</strong> {event.rule_handle}</span>}
-                  {event.expr_addr && <span><strong>Expression Addr:</strong> {event.expr_addr}</span>}
-                  <span><strong>CPU:</strong> {event.cpu_id}</span>
-                  {event.comm && <span><strong>Comm:</strong> {event.comm}</span>}
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p className="no-data">No NFT verdict events recorded</p>
+        )}
+
+        {packet.analysis?.jump_goto_chain && packet.analysis.jump_goto_chain.length > 0 && (
+          <div className="jump-goto-section">
+            <h5>Jump/Goto Chain</h5>
+            <div className="jump-list">
+              {packet.analysis.jump_goto_chain.map((jump, idx) => (
+                <div key={idx} className="jump-item">
+                  <span className="jump-source">{jump.source_chain}</span>
+                  <span className="jump-arrow">
+                    {jump.verdict_type === 'JUMP' ? '⇢' : '⇒'}
+                  </span>
+                  <span className="jump-target">{jump.target_chain}</span>
+                  <span className="jump-type badge">{jump.verdict_type}</span>
                 </div>
-              </div>
-            ))
-          ) : (
-            <p className="no-data">No NFTables trace events recorded</p>
-          )}
-        </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     );
   };
@@ -557,22 +520,7 @@ const PacketDetail = ({ packet, onClose }) => {
           className={`tab ${activeTab === 'verdict' ? 'active' : ''}`}
           onClick={() => setActiveTab('verdict')}
         >
-          Verdict Chain
-        </button>
-        <button
-          className={`tab ${activeTab === 'events' ? 'active' : ''}`}
-          onClick={() => setActiveTab('events')}
-        >
-          Function Events
-          {packet.events && packet.events.length > 0 && (
-            <span className="tab-badge">{packet.events.length}</span>
-          )}
-        </button>
-        <button
-          className={`tab ${activeTab === 'nft_events' ? 'active' : ''}`}
-          onClick={() => setActiveTab('nft_events')}
-        >
-          NFT Events
+          NFT Verdict
           {packet.nft_events && packet.nft_events.length > 0 && (
             <span className="tab-badge">{packet.nft_events.length}</span>
           )}
@@ -583,8 +531,6 @@ const PacketDetail = ({ packet, onClose }) => {
         {activeTab === 'overview' && renderOverview()}
         {activeTab === 'functions' && renderFunctionFlow()}
         {activeTab === 'verdict' && renderVerdictChain()}
-        {activeTab === 'events' && renderEvents()}
-        {activeTab === 'nft_events' && renderNFTEvents()}
       </div>
     </div>
   );
