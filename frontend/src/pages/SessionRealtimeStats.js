@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import io from 'socket.io-client';
 import './Realtime.css';
 import PipelineNode from '../components/Pipeline/PipelineNode';
-import { HOOK_ORDER, LAYER_ORDER, HOOK_ICONS, PIPELINE_DEFINITIONS } from '../constants/pipeline';
+import { PIPELINE_DEFINITIONS } from '../constants/pipeline';
 
 const SOCKET_URL = process.env.REACT_APP_SOCKET_URL || 'http://localhost:5000';
 
@@ -19,7 +19,6 @@ function getDropRateColor(dropRate) {
 function SessionRealtimeStats({ sessionId }) {
   const [connected, setConnected] = useState(false);
   const [stats, setStats] = useState(null);
-  const [expandedHooks, setExpandedHooks] = useState(new Set());
 
   const socketRef = useRef(null);
 
@@ -64,18 +63,6 @@ function SessionRealtimeStats({ sessionId }) {
       socket.disconnect();
     };
   }, [sessionId]);
-
-  const toggleHookExpansion = (hookName) => {
-    setExpandedHooks(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(hookName)) {
-        newSet.delete(hookName);
-      } else {
-        newSet.add(hookName);
-      }
-      return newSet;
-    });
-  };
 
   if (!stats) {
     return (
@@ -426,199 +413,6 @@ function SessionRealtimeStats({ sessionId }) {
                 </div>
               );
             })()}
-          </div>
-        </div>
-      )}
-
-      {stats.mode !== 'full' && stats.hooks && Object.keys(stats.hooks).length > 0 ? (
-        <div className="realtime-panel full-width">
-          <h3>🔄 Packet Flow Pipeline</h3>
-          <div className="hook-pipeline">
-            {HOOK_ORDER.map((hookName, index) => {
-              const hookData = stats.hooks[hookName];
-              const isExpanded = expandedHooks.has(hookName);
-
-              if (!hookData || !hookData.packets_total || hookData.packets_total === 0) {
-                return (
-                  <div key={hookName} className="hook-pipeline-item">
-                    <div className="hook-node inactive">
-                      <div className="hook-icon">{HOOK_ICONS[hookName]}</div>
-                      <div className="hook-name">{hookName}</div>
-                      <div className="hook-stats">
-                        <div className="hook-stat">
-                          <span className="value">No data</span>
-                        </div>
-                      </div>
-                    </div>
-                    {index < HOOK_ORDER.length - 1 && (
-                      <div className="hook-arrow inactive">→</div>
-                    )}
-                  </div>
-                );
-              }
-
-              const totalPackets = hookData.packets_total || 0;
-              const layersData = hookData.layers || {};
-              const avgDropRate = Object.values(layersData).length > 0
-                ? Object.values(layersData).reduce((sum, l) => sum + (l.drop_rate || 0), 0) / Object.values(layersData).length
-                : 0;
-              const avgLatency = Object.values(layersData).length > 0
-                ? Object.values(layersData).reduce((sum, l) => sum + (l.avg_latency_ms || 0), 0) / Object.values(layersData).length
-                : 0;
-
-              const colors = getDropRateColor(avgDropRate);
-
-              return (
-                <div key={hookName} className="hook-pipeline-item">
-                  <div 
-                    className={`hook-node active ${isExpanded ? 'expanded' : ''}`}
-                    style={{
-                      backgroundColor: colors.bg,
-                      borderColor: colors.border,
-                      boxShadow: `0 0 15px ${colors.border}40`
-                    }}
-                    onClick={() => toggleHookExpansion(hookName)}
-                  >
-                    <div className="hook-icon">{HOOK_ICONS[hookName]}</div>
-                    <div className="hook-name">{hookName}</div>
-                    <div className="hook-stats">
-                      <div className="hook-stat">
-                        <span className="label">📦</span>
-                        <span className="value">{totalPackets.toLocaleString()} pkts</span>
-                      </div>
-                      <div className="hook-stat">
-                        <span className="label">🚫</span>
-                        <span className="value" style={{ color: colors.text }}>
-                          {avgDropRate.toFixed(1)}%
-                        </span>
-                      </div>
-                      <div className="hook-stat">
-                        <span className="label">⏱️</span>
-                        <span className="value">{avgLatency.toFixed(2)} ms</span>
-                      </div>
-                    </div>
-                    <div className="hook-expand-hint">
-                      {isExpanded ? '▼ Click to collapse' : '▶ Click to expand layers'}
-                    </div>
-                  </div>
-
-                  {index < HOOK_ORDER.length - 1 && (
-                    <div className="hook-arrow active">→</div>
-                  )}
-
-                  {isExpanded && (
-                    <div className="layers-container">
-                      {Object.keys(layersData).length === 0 ? (
-                        <div className="no-layers-message">
-                          <p>ℹ️ No layer data available for this hook</p>
-                          <p className="hint">Layers will appear as packets flow through</p>
-                        </div>
-                      ) : (
-                        LAYER_ORDER.map(layerName => {
-                          const layerData = layersData[layerName];
-                          if (!layerData) return null;
-
-                          const layerColors = getDropRateColor(layerData.drop_rate || 0);
-                          const verdictText = Object.entries(layerData.verdict_breakdown || {})
-                            .map(([v, c]) => `${v}: ${((c / layerData.packets_in) * 100).toFixed(0)}%`)
-                            .join(', ');
-
-                          return (
-                            <div 
-                              key={layerName} 
-                              className="layer-node"
-                              style={{
-                                backgroundColor: layerColors.bg,
-                                borderColor: layerColors.border
-                              }}
-                            >
-                              <div className="layer-header">
-                                <span className="layer-icon">🧱</span>
-                                <span className="layer-name">{layerName}</span>
-                              </div>
-                              <div className="layer-details">
-                                <div className="layer-stat">
-                                  <span className="label">Packets:</span>
-                                  <span className="value">{layerData.packets_in}</span>
-                                </div>
-                                <div className="layer-stat">
-                                  <span className="label">Drop:</span>
-                                  <span className="value" style={{ color: layerColors.text }}>
-                                    {(layerData.drop_rate || 0).toFixed(1)}%
-                                  </span>
-                                </div>
-                                {layerData.avg_latency_ms > 0 && (
-                                  <div className="layer-stat">
-                                    <span className="label">Latency:</span>
-                                    <span className="value">{layerData.avg_latency_ms.toFixed(2)} ms</span>
-                                  </div>
-                                )}
-                                {verdictText && (
-                                  <div className="layer-stat">
-                                    <span className="label">Verdicts:</span>
-                                    <span className="value small">{verdictText}</span>
-                                  </div>
-                                )}
-                                {layerData.top_function && (
-                                  <div className="layer-stat">
-                                    <span className="label">Top Func:</span>
-                                    <span className="value small mono">
-                                      {layerData.top_function} ({layerData.top_function_calls})
-                                    </span>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : stats.mode !== 'full' && (
-        <div className="realtime-panel full-width">
-          <div className="empty-events">
-            <p>📊 Đang chờ dữ liệu packet flow...</p>
-            <p className="hint">Generate network traffic để xem packet flow qua hooks</p>
-          </div>
-        </div>
-      )}
-
-      {stats.mode !== 'full' && stats.hooks && Object.keys(stats.hooks).length > 0 && (
-        <div className="realtime-panel">
-          <h3>🪝 Hook Distribution</h3>
-          <div className="hook-bars">
-            {Object.entries(stats.hooks).map(([hook, hookData]) => {
-              const maxCount = Math.max(...Object.values(stats.hooks).map(h => h.packets_total || 0));
-              const percentage = maxCount > 0 ? ((hookData.packets_total || 0) / maxCount) * 100 : 0;
-              const colors = getDropRateColor(
-                Object.values(hookData.layers || {}).length > 0
-                  ? Object.values(hookData.layers).reduce((sum, l) => sum + (l.drop_rate || 0), 0) / Object.values(hookData.layers).length
-                  : 0
-              );
-
-              return (
-                <div key={hook} className="hook-bar-item">
-                  <div className="hook-bar-label">
-                    <span>{HOOK_ICONS[hook]} {hook}</span>
-                    <span className="hook-bar-count">{hookData.packets_total || 0}</span>
-                  </div>
-                  <div className="hook-bar">
-                    <div 
-                      className="hook-bar-fill" 
-                      style={{ 
-                        width: `${percentage}%`,
-                        background: colors.border
-                      }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
           </div>
         </div>
       )}
