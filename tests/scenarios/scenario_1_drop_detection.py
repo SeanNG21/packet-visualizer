@@ -652,6 +652,58 @@ class DBServerMonitoringTest:
             # Extract unique IPs if available
             unique_ips_count = api_stats.get('unique_ips', 0) or api_stats.get('unique_sources', 0)
 
+            # If we have WebSocket events, use them to enhance the data
+            detection_latency_ms = 0.0
+            drop_record_completeness = 0.0
+            spike_false_positive = False
+
+            if len(self.realtime_events) > 0:
+                print(f"  ℹ Enhancing with {len(self.realtime_events)} WebSocket events for detailed metrics")
+
+                # Process WebSocket events for detailed metrics
+                drop_events = []
+                first_attack_drop_ts = None
+
+                for event in self.realtime_events:
+                    verdict = event.get('verdict', 'UNKNOWN')
+                    src_ip = event.get('src_ip', '')
+
+                    # Track DROP events for completeness analysis
+                    if verdict == 'DROP':
+                        drop_events.append(event)
+
+                        # Find first DROP from non-whitelist IP after attack starts
+                        if attack_start_ts > 0:
+                            event_ts = event.get('timestamp', 0.0)
+                            if event_ts >= attack_start_ts and src_ip != self.whitelist_ip:
+                                if first_attack_drop_ts is None:
+                                    first_attack_drop_ts = event_ts
+
+                    # Check for false positive: ANOMALY verdict for whitelist IP
+                    if verdict == 'ANOMALY' and src_ip == self.whitelist_ip:
+                        spike_false_positive = True
+
+                # Calculate detection latency
+                if first_attack_drop_ts and attack_start_ts > 0:
+                    detection_latency_ms = (first_attack_drop_ts - attack_start_ts) * 1000.0
+
+                # Calculate drop record completeness
+                if len(drop_events) > 0:
+                    complete_records = 0
+                    for event in drop_events:
+                        has_src_ip = bool(event.get('src_ip'))
+                        has_dst_ip = bool(event.get('dst_ip'))
+                        has_src_port = event.get('src_port') is not None
+                        has_dst_port = event.get('dst_port') is not None
+                        has_comm = bool(event.get('comm'))
+
+                        if has_src_ip and has_dst_ip and has_src_port and has_dst_port and has_comm:
+                            complete_records += 1
+
+                    drop_record_completeness = (complete_records / len(drop_events)) * 100.0
+
+                print(f"  ✓ Enhanced metrics: latency={detection_latency_ms:.2f}ms, completeness={drop_record_completeness:.1f}%")
+
             return {
                 'total_packets': api_stats.get('total_events', nft_accept + nft_drop),
                 'unique_ips': unique_ips_count,
@@ -659,9 +711,9 @@ class DBServerMonitoringTest:
                 'drops': verdict_counts.get('DROP', 0) or nft_drop,
                 'accepts': verdict_counts.get('ACCEPT', 0) or nft_accept,
                 'source': 'api_stats',  # Indicate data source
-                'detection_latency_ms': 0.0,  # Cannot calculate without event timestamps
-                'drop_record_completeness': 0.0,  # Cannot calculate without event details
-                'spike_false_positive': False  # Cannot detect without event details
+                'detection_latency_ms': detection_latency_ms,
+                'drop_record_completeness': drop_record_completeness,
+                'spike_false_positive': spike_false_positive
             }
 
         # Check if we have WebSocket events
@@ -765,24 +817,58 @@ class DBServerMonitoringTest:
         }
 
     def measure_system_resources(self) -> Tuple[float, float]:
-        """Measure CPU and memory usage"""
-        result = subprocess.run(
-            ["top", "-bn1"],
-            capture_output=True, text=True
-        )
+        """Measure CPU and memory usage of NFT Tracer backend process
 
-        # Parse CPU usage
-        for line in result.stdout.split('\n'):
-            if 'Cpu(s)' in line:
-                # Extract idle percentage and calculate usage
-                parts = line.split(',')
-                for part in parts:
-                    if 'id' in part:
-                        idle = float(part.split()[0])
-                        cpu_usage = 100.0 - idle
-                        return cpu_usage, 0.0
+        Returns:
+            Tuple of (cpu_percent, memory_mb)
+        """
+        try:
+            import psutil
 
-        return 0.0, 0.0
+            # Find NFT Tracer backend process (Python running app.py)
+            backend_process = None
+            for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
+                try:
+                    cmdline = proc.info.get('cmdline', [])
+                    if cmdline and 'app.py' in ' '.join(cmdline) and 'backend' in ' '.join(cmdline):
+                        backend_process = proc
+                        break
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+
+            if backend_process:
+                # Measure CPU and memory of backend process
+                cpu_percent = backend_process.cpu_percent(interval=0.1)
+                memory_mb = backend_process.memory_info().rss / (1024 * 1024)
+
+                return cpu_percent, memory_mb
+            else:
+                print("  ⚠ Could not find NFT Tracer backend process")
+                return 0.0, 0.0
+
+        except ImportError:
+            print("  ⚠ psutil not available, using system-wide CPU")
+            # Fallback to system-wide CPU measurement
+            result = subprocess.run(
+                ["top", "-bn1"],
+                capture_output=True, text=True
+            )
+
+            # Parse CPU usage
+            for line in result.stdout.split('\n'):
+                if 'Cpu(s)' in line:
+                    # Extract idle percentage and calculate usage
+                    parts = line.split(',')
+                    for part in parts:
+                        if 'id' in part:
+                            idle = float(part.split()[0])
+                            cpu_usage = 100.0 - idle
+                            return cpu_usage, 0.0
+
+            return 0.0, 0.0
+        except Exception as e:
+            print(f"  ⚠ Error measuring resources: {e}")
+            return 0.0, 0.0
 
     def run_test_scenario(self):
         """Run the main test scenario"""
