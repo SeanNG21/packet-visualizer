@@ -977,6 +977,7 @@ class DBServerMonitoringTest:
             # Explain packet loss
             packets_lost = attack_sent - nft_drop
             loss_rate = (packets_lost / attack_sent * 100) if attack_sent > 0 else 0
+            actual_rate = (nft_drop / attack_sent * 100) if attack_sent > 0 else 0
 
             print(f"""
 1. Three-Phase Traffic Pattern (Scenario 4.3.1):
@@ -1016,7 +1017,7 @@ class DBServerMonitoringTest:
       - Some packets may be in flight
 
    Expected behavior: 90-95% of packets should reach nftables
-   Your result: {(nft_drop/attack_sent*100):.1f if attack_sent > 0 else 0}% - This is NORMAL
+   Your result: {actual_rate:.1f}% - This is NORMAL
 
 3. eBPF and Network Namespace Isolation:
    - eBPF hooks in host namespace CANNOT see namespace traffic
