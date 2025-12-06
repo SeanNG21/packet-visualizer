@@ -120,6 +120,24 @@ EVENT_TYPE_NFT_CHAIN     = 1
 EVENT_TYPE_NFT_RULE      = 2
 EVENT_TYPE_NF_VERDICT    = 3
 
+# Layer-specific event types (NEW)
+EVENT_TYPE_GRO_IN        = 10
+EVENT_TYPE_TC_IN         = 11
+EVENT_TYPE_TC_VERDICT    = 12
+EVENT_TYPE_NAT_PRE_IN    = 13
+EVENT_TYPE_NAT_PRE_VERDICT = 14
+EVENT_TYPE_CT_IN         = 15
+EVENT_TYPE_CT_VERDICT    = 16
+EVENT_TYPE_ROUTE_IN      = 17
+EVENT_TYPE_ROUTE_VERDICT = 18
+EVENT_TYPE_TCP_IN        = 19
+EVENT_TYPE_TCP_DROP      = 20
+EVENT_TYPE_UDP_IN        = 21
+EVENT_TYPE_UDP_DROP      = 22
+EVENT_TYPE_SOCK_TCP_IN   = 23
+EVENT_TYPE_SOCK_UDP_IN   = 24
+EVENT_TYPE_SOCK_DROP     = 25
+
 PROTO_MAP = {
     1: "ICMP",
     6: "TCP",
@@ -142,11 +160,11 @@ FUNCTION_TO_LAYER = {
 
     # GRO
     'gro_normal_list': 'GRO',
-    'dev_gro_receive': 'GRO',
+    'dev_gro_receive': 'GRO',  # NEW: Optimized GRO tracing
     'skb_gro_receive': 'GRO',
 
     # TC Ingress
-    'tcf_classify': 'TC Ingress',
+    'tcf_classify': 'TC Ingress',  # NEW: Optimized TC tracing
     'ingress_redirect': 'TC Ingress',
     'dev_queue_xmit_nit': 'TC Ingress',
 
@@ -158,7 +176,7 @@ FUNCTION_TO_LAYER = {
     'nft_immediate_eval': 'Netfilter',
 
     # Conntrack
-    'nf_conntrack_in': 'Conntrack',
+    'nf_conntrack_in': 'Conntrack',  # NEW: Optimized conntrack + NAT PREROUTING tracing
     'nf_ct_invert_tuple': 'Conntrack',
     'nf_confirm': 'Conntrack',
 
@@ -167,6 +185,7 @@ FUNCTION_TO_LAYER = {
     'nf_nat_ipv4_fn': 'NAT',
 
     # Routing Decision
+    'ip_route_input_noref': 'Routing Decision',  # NEW: Optimized routing tracing
     'ip_route_input_slow': 'Routing Decision',
     'fib_validate_source': 'Routing Decision',
     'ip_route_output_key_hash': 'Routing',
@@ -179,13 +198,17 @@ FUNCTION_TO_LAYER = {
     'nf_queue': 'Netfilter',
 
     # TCP/UDP (Inbound)
-    'tcp_v4_rcv': 'TCP/UDP',
+    'tcp_v4_rcv': 'TCP/UDP',  # NEW: Optimized TCP tracing
+    'tcp_v4_send_reset': 'TCP/UDP',  # NEW: TCP drop tracing
     'tcp_v4_do_rcv': 'TCP/UDP',
     'tcp_rcv_established': 'TCP/UDP',
+    '__udp4_lib_rcv': 'TCP/UDP',  # NEW: Optimized UDP tracing
     'udp_rcv': 'TCP/UDP',
     'udp_unicast_rcv_skb': 'TCP/UDP',
 
     # Socket
+    'tcp_queue_rcv': 'Socket',  # NEW: TCP socket queue tracing
+    'udp_queue_rcv_skb': 'Socket',  # NEW: UDP socket queue tracing
     # 'sock_def_readable': 'Socket',  # REMOVED: Generates too many low-value events
     'sk_filter_trim_cap': 'Socket',
 

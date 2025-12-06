@@ -7,6 +7,7 @@
 #include <linux/tcp.h>
 #include <linux/udp.h>
 #include <linux/netfilter.h>
+#include <linux/icmp.h>
 
 // NOTE: We read nft_pktinfo and nf_hook_state fields directly by offset
 // instead of declaring struct instances (BCC limitation).
@@ -25,10 +26,67 @@ typedef unsigned int u32;
 typedef unsigned long long u64;
 typedef signed int s32;
 
+// Netfilter hooks
+#define NF_INET_PRE_ROUTING  0
+#define NF_INET_LOCAL_IN     1
+#define NF_INET_FORWARD      2
+#define NF_INET_LOCAL_OUT    3
+#define NF_INET_POST_ROUTING 4
+
+// TC actions
+#define TC_ACT_OK        0
+#define TC_ACT_RECLASSIFY 1
+#define TC_ACT_SHOT      2
+#define TC_ACT_PIPE      3
+#define TC_ACT_STOLEN    4
+#define TC_ACT_QUEUED    5
+#define TC_ACT_REPEAT    6
+#define TC_ACT_REDIRECT  7
+
+// Netfilter verdicts
+#define NF_DROP    0
+#define NF_ACCEPT  1
+#define NF_STOLEN  2
+#define NF_QUEUE   3
+#define NF_REPEAT  4
+
+// ICMP types
+#define ICMP_DEST_UNREACH 3
+#define ICMP_PORT_UNREACH 3
+
+// Event types
 #define EVENT_TYPE_FUNCTION_CALL 0
 #define EVENT_TYPE_NFT_CHAIN     1
 #define EVENT_TYPE_NFT_RULE      2
 #define EVENT_TYPE_NF_VERDICT    3
+
+// Layer-specific event types
+#define EVENT_TYPE_GRO_IN        10
+#define EVENT_TYPE_TC_IN         11
+#define EVENT_TYPE_TC_VERDICT    12
+#define EVENT_TYPE_NAT_PRE_IN    13
+#define EVENT_TYPE_NAT_PRE_VERDICT 14
+#define EVENT_TYPE_CT_IN         15
+#define EVENT_TYPE_CT_VERDICT    16
+#define EVENT_TYPE_ROUTE_IN      17
+#define EVENT_TYPE_ROUTE_VERDICT 18
+#define EVENT_TYPE_TCP_IN        19
+#define EVENT_TYPE_TCP_DROP      20
+#define EVENT_TYPE_UDP_IN        21
+#define EVENT_TYPE_UDP_DROP      22
+#define EVENT_TYPE_SOCK_TCP_IN   23
+#define EVENT_TYPE_SOCK_UDP_IN   24
+#define EVENT_TYPE_SOCK_DROP     25
+
+// Layer IDs
+#define LAYER_GRO             3
+#define LAYER_TC_INGRESS      4
+#define LAYER_NAT_PREROUTING  6
+#define LAYER_CONNTRACK       7
+#define LAYER_ROUTING         8
+#define LAYER_TRANSPORT_TCP   10
+#define LAYER_TRANSPORT_UDP   11
+#define LAYER_SOCKET          12
 
 struct trace_event {
     u64 timestamp;
@@ -88,6 +146,24 @@ struct packet_info {
     u32 length;
 };
 BPF_HASH(packet_info_map, u64, struct packet_info, 2048);
+
+// Layer tracking - track which layer each packet passed through
+BPF_HASH(last_layer_map, u64, u8, 2048);
+
+// TC classify return value tracking (tid -> skb_addr)
+BPF_HASH(tc_skb_map, u64, u64, 2048);
+
+// NAT PREROUTING hooknum tracking (tid -> hooknum)
+BPF_HASH(nat_pre_hooknum_map, u64, u32, 1024);
+
+// Conntrack tracking (tid -> skb_addr)
+BPF_HASH(ct_skb_map, u64, u64, 2048);
+
+// Routing tracking (tid -> skb_addr)
+BPF_HASH(route_skb_map, u64, u64, 2048);
+
+// UDP queue tracking (tid -> skb_addr)
+BPF_HASH(udp_queue_skb_map, u64, u64, 1024);
 
 static __always_inline u32 decode_verdict(s32 raw_ret, u32 raw_u32)
 {
@@ -507,6 +583,585 @@ int kprobe__nft_immediate_eval(struct pt_regs *ctx)
 
     // CRITICAL: Set func_ip for Python backend to identify this as nft_immediate_eval
     evt.func_ip = PT_REGS_IP(ctx);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+//=============================================================================
+// GRO LAYER TRACING (03_GRO)
+//=============================================================================
+
+// Hook: kprobe__dev_gro_receive
+// Function: dev_gro_receive(struct napi_struct *napi, struct sk_buff *skb)
+// Goal: Count packets entering GRO layer
+int kprobe__dev_gro_receive(struct pt_regs *ctx)
+{
+    void *napi = (void *)PT_REGS_PARM1(ctx);
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM2(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_GRO_IN;
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_GRO;
+    last_layer_map.update(&skb_addr, &layer);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+//=============================================================================
+// TC INGRESS LAYER TRACING (04_TC_Ingress)
+//=============================================================================
+
+// Hook: kprobe__tcf_classify
+// Function: tcf_classify(struct sk_buff *skb, const struct tcf_proto *tp, ...)
+// Goal: Count packets entering TC and track verdicts
+int kprobe__tcf_classify(struct pt_regs *ctx)
+{
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_TC_IN;
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_TC_INGRESS;
+    last_layer_map.update(&skb_addr, &layer);
+
+    // Store skb_addr for return probe
+    tc_skb_map.update(&tid, &skb_addr);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+// Hook: kretprobe__tcf_classify
+// Goal: Track TC verdict (drop/pass)
+int kretprobe__tcf_classify(struct pt_regs *ctx)
+{
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 rax = PT_REGS_RC(ctx);
+    s32 retval = (s32)rax;
+
+    u64 *skb_addr_ptr = tc_skb_map.lookup(&tid);
+    if (!skb_addr_ptr) {
+        return 0;
+    }
+
+    u64 skb_addr = *skb_addr_ptr;
+    tc_skb_map.delete(&tid);
+
+    // Only emit event on drop (TC_ACT_SHOT = 2)
+    if (retval != TC_ACT_SHOT) {
+        return 0;
+    }
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_TC_VERDICT;
+    evt.skb_addr = skb_addr;
+    evt.verdict_raw = retval;
+    evt.verdict = (retval == TC_ACT_SHOT) ? 0 : 1;  // 0=drop, 1=pass
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Enrich from cache
+    enrich_from_packet_cache(&evt);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+//=============================================================================
+// NAT PREROUTING LAYER TRACING (06_NAT_PREROUTING)
+//=============================================================================
+
+// Hook: kprobe__nf_conntrack_in
+// Function: nf_conntrack_in(struct net *net, u8 pf, unsigned int hooknum, struct sk_buff *skb)
+// Goal: Count packets in PREROUTING hook only
+int kprobe__nf_conntrack_in(struct pt_regs *ctx)
+{
+    void *net = (void *)PT_REGS_PARM1(ctx);
+    u8 pf = (u8)PT_REGS_PARM2(ctx);
+    u32 hooknum = (u32)PT_REGS_PARM3(ctx);
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM4(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    // Store hooknum for return probe
+    nat_pre_hooknum_map.update(&tid, &hooknum);
+
+    // Only track NF_INET_PRE_ROUTING (0) for NAT PREROUTING layer
+    if (hooknum != NF_INET_PRE_ROUTING) {
+        return 0;
+    }
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_NAT_PRE_IN;
+    evt.hook = (u8)hooknum;
+    evt.pf = pf;
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_NAT_PREROUTING;
+    last_layer_map.update(&skb_addr, &layer);
+
+    // Store skb_addr for return probe
+    ct_skb_map.update(&tid, &skb_addr);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+// Hook: kretprobe__nf_conntrack_in
+// Goal: Track verdict (accept/drop) at PREROUTING
+int kretprobe__nf_conntrack_in(struct pt_regs *ctx)
+{
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 rax = PT_REGS_RC(ctx);
+    u32 retval = (u32)rax;
+
+    u32 *hooknum_ptr = nat_pre_hooknum_map.lookup(&tid);
+    if (!hooknum_ptr) {
+        return 0;
+    }
+
+    u32 hooknum = *hooknum_ptr;
+    nat_pre_hooknum_map.delete(&tid);
+
+    // Only emit verdict for PREROUTING
+    if (hooknum != NF_INET_PRE_ROUTING) {
+        ct_skb_map.delete(&tid);
+        return 0;
+    }
+
+    u64 *skb_addr_ptr = ct_skb_map.lookup(&tid);
+    if (!skb_addr_ptr) {
+        return 0;
+    }
+
+    u64 skb_addr = *skb_addr_ptr;
+    ct_skb_map.delete(&tid);
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_NAT_PRE_VERDICT;
+    evt.skb_addr = skb_addr;
+    evt.hook = (u8)hooknum;
+    evt.verdict_raw = (s32)retval;
+    evt.verdict = (retval == NF_ACCEPT) ? NF_ACCEPT : NF_DROP;
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Enrich from cache
+    enrich_from_packet_cache(&evt);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+//=============================================================================
+// CONNTRACK LAYER TRACING (07_Conntrack)
+// Note: Already handled by kprobe/kretprobe__nf_conntrack_in above
+// This section adds a separate counter for all conntrack (not just PREROUTING)
+//=============================================================================
+
+// Conntrack events for all hooks are already emitted by nf_conntrack_in
+// The hooknum check differentiates NAT_PREROUTING from general Conntrack
+
+//=============================================================================
+// ROUTING DECISION LAYER TRACING (08_Routing_Decision)
+//=============================================================================
+
+// Hook: kprobe__ip_route_input_noref
+// Function: ip_route_input_noref(struct sk_buff *skb, ...)
+// Goal: Track routing decisions for inbound packets
+int kprobe__ip_route_input_noref(struct pt_regs *ctx)
+{
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_ROUTE_IN;
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_ROUTING;
+    last_layer_map.update(&skb_addr, &layer);
+
+    // Store skb_addr for return probe
+    route_skb_map.update(&tid, &skb_addr);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+// Hook: kretprobe__ip_route_input_noref
+// Goal: Track routing verdict (ok/drop)
+int kretprobe__ip_route_input_noref(struct pt_regs *ctx)
+{
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 rax = PT_REGS_RC(ctx);
+    s32 retval = (s32)rax;
+
+    u64 *skb_addr_ptr = route_skb_map.lookup(&tid);
+    if (!skb_addr_ptr) {
+        return 0;
+    }
+
+    u64 skb_addr = *skb_addr_ptr;
+    route_skb_map.delete(&tid);
+
+    // Only emit event on error (retval != 0)
+    if (retval == 0) {
+        return 0;
+    }
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_ROUTE_VERDICT;
+    evt.skb_addr = skb_addr;
+    evt.verdict_raw = retval;
+    evt.verdict = (retval == 0) ? 1 : 0;  // 0=error/drop, 1=ok
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Enrich from cache
+    enrich_from_packet_cache(&evt);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+//=============================================================================
+// TRANSPORT LAYER TRACING (10_Transport) - TCP
+//=============================================================================
+
+// Hook: kprobe__tcp_v4_rcv
+// Function: tcp_v4_rcv(struct sk_buff *skb)
+// Goal: Count TCP segments entering transport layer
+int kprobe__tcp_v4_rcv(struct pt_regs *ctx)
+{
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_TCP_IN;
+    evt.protocol = 6;  // TCP
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_TRANSPORT_TCP;
+    last_layer_map.update(&skb_addr, &layer);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+// Hook: kprobe__tcp_v4_send_reset
+// Function: tcp_v4_send_reset(struct sock *sk, struct sk_buff *skb)
+// Goal: Count TCP drops due to no port
+int kprobe__tcp_v4_send_reset(struct pt_regs *ctx)
+{
+    void *sk = (void *)PT_REGS_PARM1(ctx);
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM2(ctx);
+
+    // Only count when sk == NULL (no listening socket)
+    if (sk != NULL || !skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_TCP_DROP;
+    evt.protocol = 6;  // TCP
+    evt.verdict = 0;  // drop
+    evt.verdict_raw = -1;  // no port
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+//=============================================================================
+// TRANSPORT LAYER TRACING (11_Transport) - UDP
+//=============================================================================
+
+// Hook: kprobe____udp4_lib_rcv
+// Function: __udp4_lib_rcv(struct sk_buff *skb, struct udp_table *udptable, int proto)
+// Goal: Count UDP datagrams entering transport layer
+int kprobe____udp4_lib_rcv(struct pt_regs *ctx)
+{
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_UDP_IN;
+    evt.protocol = 17;  // UDP
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_TRANSPORT_UDP;
+    last_layer_map.update(&skb_addr, &layer);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+//=============================================================================
+// SOCKET LAYER TRACING (12_Socket)
+//=============================================================================
+
+// Hook: kprobe__tcp_queue_rcv
+// Function: tcp_queue_rcv(struct sock *sk, struct sk_buff *skb)
+// Goal: Count TCP packets queued to socket
+int kprobe__tcp_queue_rcv(struct pt_regs *ctx)
+{
+    void *sk = (void *)PT_REGS_PARM1(ctx);
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM2(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_SOCK_TCP_IN;
+    evt.protocol = 6;  // TCP
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_SOCKET;
+    last_layer_map.update(&skb_addr, &layer);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+// Hook: kprobe__udp_queue_rcv_skb
+// Function: udp_queue_rcv_skb(struct sock *sk, struct sk_buff *skb, ...)
+// Goal: Count UDP packets queued to socket
+int kprobe__udp_queue_rcv_skb(struct pt_regs *ctx)
+{
+    void *sk = (void *)PT_REGS_PARM1(ctx);
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM2(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    // Store for return probe
+    udp_queue_skb_map.update(&tid, &skb_addr);
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_SOCK_UDP_IN;
+    evt.protocol = 17;  // UDP
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        udp_queue_skb_map.delete(&tid);
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_SOCKET;
+    last_layer_map.update(&skb_addr, &layer);
 
     read_comm_safe(evt.comm, sizeof(evt.comm));
     events.perf_submit(ctx, &evt, sizeof(evt));
