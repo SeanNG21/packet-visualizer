@@ -164,6 +164,8 @@ FUNCTION_TO_LAYER = {
     'nf_nat_ipv4_pre_routing': 'NAT PREROUTING',
     'nf_nat_ipv4_fn': 'NAT',
 
+    # Routing Decision (NEW: Optimized routing tracing)
+    'ip_route_input_noref': 'Routing Decision',
     'ip_route_input_slow': 'Routing Decision',
     'fib_validate_source': 'Routing Decision',
     'ip_route_output_key_hash': 'Routing',
@@ -173,12 +175,18 @@ FUNCTION_TO_LAYER = {
 
     'nf_queue': 'Netfilter',
 
+    # TCP/UDP (NEW: Optimized TCP/UDP tracing)
     'tcp_v4_rcv': 'TCP/UDP',
+    'tcp_v4_send_reset': 'TCP/UDP',  # NEW: TCP drop tracing
     'tcp_v4_do_rcv': 'TCP/UDP',
     'tcp_rcv_established': 'TCP/UDP',
+    '__udp4_lib_rcv': 'TCP/UDP',  # NEW: Optimized UDP tracing
     'udp_rcv': 'TCP/UDP',
     'udp_unicast_rcv_skb': 'TCP/UDP',
 
+    # Socket (NEW: Optimized socket queue tracing)
+    'tcp_queue_rcv': 'Socket',  # NEW: TCP socket queue
+    'udp_queue_rcv_skb': 'Socket',  # NEW: UDP socket queue
     'sk_filter_trim_cap': 'Socket',
 
     'ip_forward': 'Forward',
