@@ -1309,14 +1309,16 @@ class TraceSession:
                     # direction already detected above
                     self.stats_by_direction_layer[direction][layer] += 1
 
+                # CRITICAL: Function call events NEVER have verdicts!
+                # Only layer verdict events (TC_VERDICT, CT_VERDICT, etc.) have verdicts
                 universal_event = UniversalEvent(
                     timestamp=event.timestamp, cpu_id=event.cpu_id, pid=event.pid,
                     skb_addr=event.skb_addr, func_name=func_name,
                     protocol=event.protocol, src_ip=event.src_ip, dst_ip=event.dst_ip,
                     src_port=event.src_port, dst_port=event.dst_port,
                     length=event.length, comm=event.comm.decode('utf-8', errors='ignore'),
-                    verdict=event.verdict if hasattr(event, 'verdict') else 255,
-                    error_code=event.error_code if hasattr(event, 'error_code') else 0
+                    verdict=255,  # NO verdict for function calls
+                    error_code=0  # NO error_code for function calls
                 )
                 hook_value = event.hook if hasattr(event, 'hook') else 255
                 trace.add_universal_event(universal_event, hook=hook_value)
@@ -1373,15 +1375,24 @@ class TraceSession:
                 self.stats_by_direction_layer[direction][layer] += 1
                 self.events_by_func[func_name] += 1
 
-                # Create universal event for layer-specific events
+                # CRITICAL: Only VERDICT events have verdicts, IN events don't!
+                # Verdict events: TC_VERDICT, NAT_PRE_VERDICT, CT_VERDICT, ROUTE_VERDICT,
+                #                 TCP_DROP, UDP_DROP, SOCK_DROP
+                # IN events: GRO_IN, TC_IN, NAT_PRE_IN, CT_IN, ROUTE_IN,
+                #           TCP_IN, UDP_IN, SOCK_TCP_IN, SOCK_UDP_IN
+                is_verdict_event = event.event_type in [
+                    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT, EVENT_TYPE_CT_VERDICT,
+                    EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP
+                ]
+
                 universal_event = UniversalEvent(
                     timestamp=event.timestamp, cpu_id=event.cpu_id, pid=event.pid,
                     skb_addr=event.skb_addr, func_name=func_name,
                     protocol=event.protocol, src_ip=event.src_ip, dst_ip=event.dst_ip,
                     src_port=event.src_port, dst_port=event.dst_port,
                     length=event.length, comm=event.comm.decode('utf-8', errors='ignore'),
-                    verdict=event.verdict if hasattr(event, 'verdict') else 255,
-                    error_code=event.error_code if hasattr(event, 'error_code') else 0
+                    verdict=event.verdict if is_verdict_event else 255,
+                    error_code=event.error_code if is_verdict_event else 0
                 )
                 hook_value = event.hook if hasattr(event, 'hook') else 255
                 trace.add_universal_event(universal_event, hook=hook_value)
