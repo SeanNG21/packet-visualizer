@@ -862,7 +862,7 @@ class PacketTrace:
 class TraceSession:
 
     def __init__(self, session_id: str, mode: str = "nft", pcap_filter: str = "",
-                 max_functions: int = 30):
+                 max_functions: int = 30, trace_filter: dict = None):
         self.session_id = session_id
         self.mode = mode
         self.pcap_filter = pcap_filter
@@ -873,6 +873,10 @@ class TraceSession:
         self.bpf_nft = None
         self.bpf_full = None
         self.thread = None
+
+        # NEW: Trace filtering (filter events by IP/port/comm)
+        self.trace_filter = trace_filter or {}
+        self.filter_enabled = bool(trace_filter and any(trace_filter.values()))
 
         self.packet_traces: Dict[str, PacketTrace] = {}
         self.completed_traces: List[PacketTrace] = []
@@ -922,6 +926,63 @@ class TraceSession:
 
         print(f"[DEBUG] Session {session_id} created in {mode.upper()} mode")
         print(f"[DEBUG] Excluded ports (no self-tracing): {sorted(EXCLUDED_PORTS)}")
+        if self.filter_enabled:
+            print(f"[DEBUG] Trace filter active: {self.trace_filter}")
+
+    def _matches_filter(self, event) -> bool:
+        """
+        Check if event matches trace filter.
+        Filter format: {
+            'src_ip': '192.168.1.100',
+            'dst_ip': '10.0.0.1',
+            'src_port': 12345,
+            'dst_port': 80,
+            'comm': 'curl'
+        }
+        Returns True if filter disabled or event matches.
+        """
+        if not self.filter_enabled:
+            return True
+
+        # Helper to format IP for comparison
+        def format_ip(ip_int):
+            if ip_int == 0:
+                return None
+            return socket.inet_ntoa(struct.pack('!I', ip_int))
+
+        # Check src_ip
+        if self.trace_filter.get('src_ip'):
+            event_src_ip = format_ip(event.src_ip) if hasattr(event, 'src_ip') else None
+            if event_src_ip != self.trace_filter['src_ip']:
+                return False
+
+        # Check dst_ip
+        if self.trace_filter.get('dst_ip'):
+            event_dst_ip = format_ip(event.dst_ip) if hasattr(event, 'dst_ip') else None
+            if event_dst_ip != self.trace_filter['dst_ip']:
+                return False
+
+        # Check src_port
+        if self.trace_filter.get('src_port'):
+            event_src_port = event.src_port if hasattr(event, 'src_port') else 0
+            if event_src_port != int(self.trace_filter['src_port']):
+                return False
+
+        # Check dst_port
+        if self.trace_filter.get('dst_port'):
+            event_dst_port = event.dst_port if hasattr(event, 'dst_port') else 0
+            if event_dst_port != int(self.trace_filter['dst_port']):
+                return False
+
+        # Check comm (process name)
+        if self.trace_filter.get('comm'):
+            event_comm = event.comm.decode('utf-8', errors='ignore') if hasattr(event, 'comm') else ''
+            filter_comm = self.trace_filter['comm']
+            # Support partial match
+            if filter_comm.lower() not in event_comm.lower():
+                return False
+
+        return True
 
     def _add_completed_trace(self, trace):
         """
@@ -1240,6 +1301,10 @@ class TraceSession:
         event = self.bpf_nft["events"].event(data)
         nft_event = NFTEvent.from_bpf_event(event)
 
+        # NEW: Apply trace filter
+        if not self._matches_filter(event):
+            return  # Skip this event
+
         with self.lock:
             self.total_events += 1
             self._update_stats()
@@ -1284,6 +1349,10 @@ class TraceSession:
             ]
 
         event = ct.cast(data, ct.POINTER(FullEvent)).contents
+
+        # NEW: Apply trace filter
+        if not self._matches_filter(event):
+            return  # Skip this event
 
         with self.lock:
             self.total_events += 1
@@ -1691,12 +1760,13 @@ class SessionManager:
         self.lock = threading.Lock()
         self.realtime = realtime_ext
     def create_session(self, session_id: str, mode: str = "nft",
-                      pcap_filter: str = "", max_functions: int = 30) -> bool:
+                      pcap_filter: str = "", max_functions: int = 30,
+                      trace_filter: dict = None) -> bool:
         with self.lock:
             if session_id in self.sessions:
                 return False
 
-            session = TraceSession(session_id, mode, pcap_filter, max_functions)
+            session = TraceSession(session_id, mode, pcap_filter, max_functions, trace_filter)
             if session.start():
                 self.sessions[session_id] = session
 
@@ -1974,8 +2044,14 @@ def create_session(user=None):
     if mode not in ['nft', 'full']:
         return jsonify({'error': 'Invalid mode. Use: nft or full'}), 400
 
+    # NEW: Parse trace filter
+    trace_filter = data.get('trace_filter', {})
+    # Clean empty values from filter
+    trace_filter = {k: v for k, v in trace_filter.items() if v}
+
     success = session_manager.create_session(
-        session_id, mode, data.get('pcap_filter', ''), data.get('max_functions', 50)
+        session_id, mode, data.get('pcap_filter', ''), data.get('max_functions', 50),
+        trace_filter
     )
 
     if success:

@@ -23,7 +23,14 @@ function Dashboard() {
   const [newSession, setNewSession] = useState({
     id: '',
     mode: 'full',
-    filter: ''
+    filter: '',
+    trace_filter: {
+      src_ip: '',
+      dst_ip: '',
+      src_port: '',
+      dst_port: '',
+      comm: ''
+    }
   });
   const [selectedSession, setSelectedSession] = useState(null);
   const [sessionStats, setSessionStats] = useState(null);
@@ -134,16 +141,28 @@ function Dashboard() {
   const startSession = async () => {
     setLoading(true);
     setError(null);
-    
+
     try {
       const sessionId = newSession.id || `trace_${Date.now()}`;
       await axios.post(`${API_BASE}/sessions`, {
         session_id: sessionId,
         mode: newSession.mode,
-        pcap_filter: newSession.filter
+        pcap_filter: newSession.filter,
+        trace_filter: newSession.trace_filter  // NEW: Send trace filter
       });
 
-      setNewSession({ id: '', mode: 'full', filter: '' });
+      setNewSession({
+        id: '',
+        mode: 'full',
+        filter: '',
+        trace_filter: {
+          src_ip: '',
+          dst_ip: '',
+          src_port: '',
+          dst_port: '',
+          comm: ''
+        }
+      });
       loadSessions();
       setActiveTab('sessions');
     } catch (err) {
@@ -306,6 +325,78 @@ function Dashboard() {
                       </option>
                     ))}
                   </select>
+                </div>
+
+                {/* NEW: Trace Filter Section */}
+                <div className="form-section">
+                  <h3 style={{marginTop: '20px', marginBottom: '10px', fontSize: '1rem', color: '#4CAF50'}}>
+                    🎯 Trace Filter (Optional - Only trace matching traffic)
+                  </h3>
+                  <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px'}}>
+                    <div className="form-group">
+                      <label>Source IP</label>
+                      <input
+                        type="text"
+                        placeholder="e.g., 192.168.1.100"
+                        value={newSession.trace_filter.src_ip}
+                        onChange={(e) => setNewSession({
+                          ...newSession,
+                          trace_filter: {...newSession.trace_filter, src_ip: e.target.value}
+                        })}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label>Dest IP</label>
+                      <input
+                        type="text"
+                        placeholder="e.g., 10.0.0.1"
+                        value={newSession.trace_filter.dst_ip}
+                        onChange={(e) => setNewSession({
+                          ...newSession,
+                          trace_filter: {...newSession.trace_filter, dst_ip: e.target.value}
+                        })}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label>Source Port</label>
+                      <input
+                        type="number"
+                        placeholder="e.g., 12345"
+                        value={newSession.trace_filter.src_port}
+                        onChange={(e) => setNewSession({
+                          ...newSession,
+                          trace_filter: {...newSession.trace_filter, src_port: e.target.value}
+                        })}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label>Dest Port</label>
+                      <input
+                        type="number"
+                        placeholder="e.g., 80"
+                        value={newSession.trace_filter.dst_port}
+                        onChange={(e) => setNewSession({
+                          ...newSession,
+                          trace_filter: {...newSession.trace_filter, dst_port: e.target.value}
+                        })}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label>Process Name</label>
+                      <input
+                        type="text"
+                        placeholder="e.g., curl, nginx"
+                        value={newSession.trace_filter.comm}
+                        onChange={(e) => setNewSession({
+                          ...newSession,
+                          trace_filter: {...newSession.trace_filter, comm: e.target.value}
+                        })}
+                      />
+                    </div>
+                  </div>
+                  <p style={{fontSize: '0.85rem', color: '#888', marginTop: '5px'}}>
+                    💡 Leave empty to trace all traffic. Fill any field to filter.
+                  </p>
                 </div>
 
                 <button
