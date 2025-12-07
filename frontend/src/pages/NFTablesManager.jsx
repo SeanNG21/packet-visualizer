@@ -29,10 +29,10 @@ function NFTablesManager() {
     table: '',
     chain: '',
     protocol: '',
-    tcpDport: '',
-    tcpSport: '',
-    udpDport: '',
-    udpSport: '',
+    // Unified port fields
+    dport: '',          // Destination port (works with protocol)
+    sport: '',          // Source port (works with protocol)
+    portProtocol: '',   // Protocol for ports (tcp/udp)
     ipSaddr: '',
     ipDaddr: '',
     iifname: '',
@@ -42,7 +42,8 @@ function NFTablesManager() {
     jumpTarget: '',
     logPrefix: '',
     counterEnabled: false,
-    handle: null
+    handle: null,
+    newChainName: ''    // For creating new target chains
   });
   const [rulePreview, setRulePreview] = useState('');
   const [selectedRule, setSelectedRule] = useState(null);
@@ -179,10 +180,9 @@ function NFTablesManager() {
       chain,
       handle: rule.handle,
       protocol: '',
-      tcpDport: '',
-      tcpSport: '',
-      udpDport: '',
-      udpSport: '',
+      dport: '',
+      sport: '',
+      portProtocol: '',
       ipSaddr: '',
       ipDaddr: '',
       iifname: '',
@@ -193,7 +193,8 @@ function NFTablesManager() {
               rule.rule_text.includes('reject') ? 'reject' : 'accept',
       jumpTarget: '',
       logPrefix: '',
-      counterEnabled: rule.rule_text.includes('counter')
+      counterEnabled: rule.rule_text.includes('counter'),
+      newChainName: ''
     });
 
     fetchChains(family, table);
@@ -236,17 +237,13 @@ function NFTablesManager() {
       parts.push(ruleForm.protocol);
     }
 
-    if (ruleForm.tcpDport) {
-      parts.push(`tcp dport ${ruleForm.tcpDport}`);
+    // Unified port handling
+    const portProto = ruleForm.portProtocol || 'tcp';  // Default to tcp if not specified
+    if (ruleForm.dport) {
+      parts.push(`${portProto} dport ${ruleForm.dport}`);
     }
-    if (ruleForm.tcpSport) {
-      parts.push(`tcp sport ${ruleForm.tcpSport}`);
-    }
-    if (ruleForm.udpDport) {
-      parts.push(`udp dport ${ruleForm.udpDport}`);
-    }
-    if (ruleForm.udpSport) {
-      parts.push(`udp sport ${ruleForm.udpSport}`);
+    if (ruleForm.sport) {
+      parts.push(`${portProto} sport ${ruleForm.sport}`);
     }
 
     if (ruleForm.ipSaddr) {
@@ -383,10 +380,9 @@ function NFTablesManager() {
       table: '',
       chain: '',
       protocol: '',
-      tcpDport: '',
-      tcpSport: '',
-      udpDport: '',
-      udpSport: '',
+      dport: '',
+      sport: '',
+      portProtocol: '',
       ipSaddr: '',
       ipDaddr: '',
       iifname: '',
@@ -396,7 +392,8 @@ function NFTablesManager() {
       jumpTarget: '',
       logPrefix: '',
       counterEnabled: false,
-      handle: null
+      handle: null,
+      newChainName: ''
     });
     setRulePreview('');
     setSelectedRule(null);
@@ -723,42 +720,37 @@ function NFTablesManager() {
                 </div>
 
                 <div className="form-subsection">
-                  <h4>TCP/UDP Ports</h4>
+                  <h4>Ports</h4>
                   <div className="form-grid">
                     <div className="form-item">
-                      <label>TCP Destination Port</label>
+                      <label>Port Protocol</label>
+                      <select
+                        value={ruleForm.portProtocol}
+                        onChange={(e) => setRuleForm({ ...ruleForm, portProtocol: e.target.value })}
+                      >
+                        <option value="">Select for port rules</option>
+                        <option value="tcp">TCP</option>
+                        <option value="udp">UDP</option>
+                      </select>
+                    </div>
+                    <div className="form-item">
+                      <label>Destination Port</label>
                       <input
                         type="text"
-                        value={ruleForm.tcpDport}
-                        onChange={(e) => setRuleForm({ ...ruleForm, tcpDport: e.target.value })}
+                        value={ruleForm.dport}
+                        onChange={(e) => setRuleForm({ ...ruleForm, dport: e.target.value })}
                         placeholder="e.g., 80, 443, 8000-9000"
+                        disabled={!ruleForm.portProtocol}
                       />
                     </div>
                     <div className="form-item">
-                      <label>TCP Source Port</label>
+                      <label>Source Port</label>
                       <input
                         type="text"
-                        value={ruleForm.tcpSport}
-                        onChange={(e) => setRuleForm({ ...ruleForm, tcpSport: e.target.value })}
+                        value={ruleForm.sport}
+                        onChange={(e) => setRuleForm({ ...ruleForm, sport: e.target.value })}
                         placeholder="e.g., 1024-65535"
-                      />
-                    </div>
-                    <div className="form-item">
-                      <label>UDP Destination Port</label>
-                      <input
-                        type="text"
-                        value={ruleForm.udpDport}
-                        onChange={(e) => setRuleForm({ ...ruleForm, udpDport: e.target.value })}
-                        placeholder="e.g., 53, 123"
-                      />
-                    </div>
-                    <div className="form-item">
-                      <label>UDP Source Port</label>
-                      <input
-                        type="text"
-                        value={ruleForm.udpSport}
-                        onChange={(e) => setRuleForm({ ...ruleForm, udpSport: e.target.value })}
-                        placeholder="e.g., 1024-65535"
+                        disabled={!ruleForm.portProtocol}
                       />
                     </div>
                   </div>
@@ -853,15 +845,44 @@ function NFTablesManager() {
                   </div>
 
                   {(ruleForm.action === 'jump' || ruleForm.action === 'goto') && (
-                    <div className="form-item">
-                      <label>Target Chain</label>
-                      <input
-                        type="text"
-                        value={ruleForm.jumpTarget}
-                        onChange={(e) => setRuleForm({ ...ruleForm, jumpTarget: e.target.value })}
-                        placeholder="Chain name"
-                      />
-                    </div>
+                    <>
+                      <div className="form-item">
+                        <label>Target Chain</label>
+                        <div style={{display: 'flex', gap: '8px'}}>
+                          <select
+                            value={ruleForm.jumpTarget}
+                            onChange={(e) => setRuleForm({ ...ruleForm, jumpTarget: e.target.value })}
+                            style={{flex: 1}}
+                          >
+                            <option value="">Select existing chain</option>
+                            {chains.map(chain => (
+                              <option key={chain} value={chain}>{chain}</option>
+                            ))}
+                            <option value="__new__">+ Create New Chain...</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => fetchChains(ruleForm.family, ruleForm.table)}
+                            className="btn-secondary"
+                            style={{padding: '8px 12px'}}
+                            title="Reload chains"
+                          >
+                            ↻
+                          </button>
+                        </div>
+                      </div>
+                      {ruleForm.jumpTarget === '__new__' && (
+                        <div className="form-item">
+                          <label>New Chain Name</label>
+                          <input
+                            type="text"
+                            value={ruleForm.newChainName}
+                            onChange={(e) => setRuleForm({ ...ruleForm, newChainName: e.target.value })}
+                            placeholder="Enter new chain name"
+                          />
+                        </div>
+                      )}
+                    </>
                   )}
 
                   {ruleForm.action === 'log' && (
