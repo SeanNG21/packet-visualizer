@@ -125,7 +125,8 @@ FIXED_TRACE_FUNCTIONS = list(FUNCTION_TO_LAYER.keys())
 # PIPELINE_STRUCTURE replaced by PIPELINE_TOPOLOGY from pipeline_model
 
 LAYER_ORDER = {}
-for direction, layers in PIPELINE_STRUCTURE.items():
+for direction, pipeline_info in PIPELINE_TOPOLOGY.items():
+    layers = pipeline_info['nodes']
     for idx, layer in enumerate(layers):
         LAYER_ORDER[f"{direction}:{layer}"] = idx
 
