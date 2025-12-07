@@ -222,8 +222,100 @@ static __always_inline u64 extract_rule_handle(void *expr)
     return 0;
 }
 
+// EARLY-LAYER PACKET EXTRACTION (for GRO, TC Ingress)
+// Uses skb->data directly for very early layers where headers aren't set yet
+static __always_inline int extract_packet_info_from_skb_early(struct sk_buff *skb, struct trace_event *evt)
+{
+    if (!skb)
+        return 0;
+
+    evt->skb_addr = (u64)skb;
+
+    // Read length
+    u32 len = 0;
+    bpf_probe_read_kernel(&len, sizeof(len), &skb->len);
+    evt->length = len;
+
+    // Read network protocol
+    __be16 protocol_be = 0;
+    bpf_probe_read_kernel(&protocol_be, sizeof(protocol_be), &skb->protocol);
+    u16 eth_protocol = bpf_ntohs(protocol_be);
+
+    // Only process IPv4 (0x0800)
+    if (eth_protocol != 0x0800)
+        return 0;
+
+    // For early layers, use skb->data directly
+    unsigned char *data = NULL;
+    bpf_probe_read_kernel(&data, sizeof(data), &skb->data);
+
+    if (!data)
+        return 0;
+
+    // Assume Ethernet header (14 bytes) + IP header
+    // Try to skip Ethernet header to get to IP header
+    void *ip_header = data + 14;
+
+    // Read IP header
+    u8 ihl_version = 0;
+    u8 ip_protocol = 0;
+    u32 saddr = 0;
+    u32 daddr = 0;
+
+    bpf_probe_read_kernel(&ihl_version, sizeof(ihl_version), ip_header);
+    u8 version = (ihl_version >> 4) & 0x0F;
+
+    // Verify IPv4
+    if (version != 4)
+        return 0;
+
+    // Read protocol, source IP, dest IP
+    bpf_probe_read_kernel(&ip_protocol, sizeof(ip_protocol), ip_header + offsetof(struct iphdr, protocol));
+    bpf_probe_read_kernel(&saddr, sizeof(saddr), ip_header + offsetof(struct iphdr, saddr));
+    bpf_probe_read_kernel(&daddr, sizeof(daddr), ip_header + offsetof(struct iphdr, daddr));
+
+    evt->protocol = ip_protocol;
+    evt->src_ip = saddr;
+    evt->dst_ip = daddr;
+
+    // Extract TCP/UDP ports
+    if (ip_protocol == IPPROTO_TCP || ip_protocol == IPPROTO_UDP) {
+        u8 ihl = (ihl_version & 0x0F) * 4;
+        void *trans_header = ip_header + ihl;
+
+        u16 sport = 0;
+        u16 dport = 0;
+
+        bpf_probe_read_kernel(&sport, sizeof(sport), trans_header);
+        bpf_probe_read_kernel(&dport, sizeof(dport), trans_header + 2);
+
+        evt->src_port = bpf_ntohs(sport);
+        evt->dst_port = bpf_ntohs(dport);
+    }
+
+    // VALIDATION: Ensure we have meaningful packet data
+    if (evt->protocol == 0 || (evt->src_ip == 0 && evt->dst_ip == 0)) {
+        return 0;  // Failed extraction
+    }
+
+    // Cache packet info for enrichment
+    if (evt->protocol != 0 && evt->skb_addr != 0) {
+        struct packet_info pinfo = {};
+        pinfo.protocol = evt->protocol;
+        pinfo.src_ip = evt->src_ip;
+        pinfo.dst_ip = evt->dst_ip;
+        pinfo.src_port = evt->src_port;
+        pinfo.dst_port = evt->dst_port;
+        pinfo.length = evt->length;
+        packet_info_map.update(&evt->skb_addr, &pinfo);
+    }
+
+    return 1;  // Success
+}
+
 // KERNEL-VERSION-INDEPENDENT PACKET EXTRACTION
 // Uses proper kernel structs instead of hardcoded offsets
+// Enhanced to handle early-layer packets (GRO, TC) where network_header may not be set
 static __always_inline int extract_packet_info_from_skb(struct sk_buff *skb, struct trace_event *evt)
 {
     if (!skb)
@@ -245,18 +337,41 @@ static __always_inline int extract_packet_info_from_skb(struct sk_buff *skb, str
     if (eth_protocol != 0x0800)
         return 0;
 
-    // Get IP header pointer using proper struct members
+    // Get IP header pointer - handle multiple scenarios for early layers
     unsigned char *head = NULL;
     u16 network_header = 0;
+    u16 mac_header = 0;
+    unsigned char *data = NULL;
 
     bpf_probe_read_kernel(&head, sizeof(head), &skb->head);
     bpf_probe_read_kernel(&network_header, sizeof(network_header), &skb->network_header);
+    bpf_probe_read_kernel(&mac_header, sizeof(mac_header), &skb->mac_header);
+    bpf_probe_read_kernel(&data, sizeof(data), &skb->data);
 
     if (!head)
         return 0;
 
-    // Calculate IP header address
-    void *ip_header = head + network_header;
+    void *ip_header = NULL;
+
+    // Strategy 1: Use network_header if it's set (most reliable)
+    if (network_header != 0 && network_header != 0xFFFF) {
+        ip_header = head + network_header;
+    }
+    // Strategy 2: If network_header not set but mac_header is, calculate from MAC + Ethernet header size (14 bytes)
+    else if (mac_header != 0 && mac_header != 0xFFFF) {
+        ip_header = head + mac_header + 14;  // 14 = sizeof(struct ethhdr)
+    }
+    // Strategy 3: Use data pointer directly (for very early layers)
+    else if (data != NULL) {
+        ip_header = data;
+    }
+    // Strategy 4: Fallback - assume standard ethernet header offset
+    else {
+        ip_header = head + 14;
+    }
+
+    if (!ip_header)
+        return 0;
 
     // Read IP header using struct iphdr
     u8 ihl_version = 0;
@@ -294,6 +409,12 @@ static __always_inline int extract_packet_info_from_skb(struct sk_buff *skb, str
 
         evt->src_port = bpf_ntohs(sport);
         evt->dst_port = bpf_ntohs(dport);
+    }
+
+    // VALIDATION: Ensure we have meaningful packet data
+    // If protocol is 0 or both IPs are 0.0.0.0, extraction likely failed
+    if (evt->protocol == 0 || (evt->src_ip == 0 && evt->dst_ip == 0)) {
+        return 0;  // Failed extraction
     }
 
     // Cache packet info for enrichment
@@ -615,8 +736,8 @@ int kprobe__dev_gro_receive(struct pt_regs *ctx)
     evt.event_type = EVENT_TYPE_GRO_IN;
     evt.func_ip = PT_REGS_IP(ctx);
 
-    // Extract packet info
-    int success = extract_packet_info_from_skb(skb, &evt);
+    // Extract packet info using early-layer extraction (GRO is very early)
+    int success = extract_packet_info_from_skb_early(skb, &evt);
     if (!success || evt.protocol == 0) {
         return 0;
     }
@@ -661,8 +782,8 @@ int kprobe__tcf_classify(struct pt_regs *ctx)
     evt.event_type = EVENT_TYPE_TC_IN;
     evt.func_ip = PT_REGS_IP(ctx);
 
-    // Extract packet info
-    int success = extract_packet_info_from_skb(skb, &evt);
+    // Extract packet info using early-layer extraction (TC Ingress is early)
+    int success = extract_packet_info_from_skb_early(skb, &evt);
     if (!success || evt.protocol == 0) {
         return 0;
     }
