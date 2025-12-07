@@ -3,18 +3,6 @@
 
 export const NODE_DESCRIPTIONS = {
   // === INBOUND PIPELINE ===
-  'NIC': {
-    title: 'Network Interface Card (NIC)',
-    description: 'Hardware interface receiving packets from network. First entry point for inbound traffic.',
-    details: 'Packets arrive as electrical signals, converted to digital frames by NIC hardware.'
-  },
-
-  'Driver (NAPI)': {
-    title: 'Network Driver with NAPI Polling',
-    description: 'Kernel driver using New API (NAPI) for efficient packet batching.',
-    details: 'NAPI reduces interrupts by polling for multiple packets at once, improving performance under high load.'
-  },
-
   'GRO': {
     title: 'Generic Receive Offload',
     description: 'Combines multiple related packets into one larger packet to reduce processing overhead.',
@@ -81,12 +69,6 @@ export const NODE_DESCRIPTIONS = {
     title: 'Netfilter Hook: POSTROUTING',
     description: 'Last netfilter hook AFTER routing decision, just before packet leaves.',
     details: 'Used for: SNAT (source NAT/masquerading), final packet modifications. Common for internet sharing (NAT).'
-  },
-
-  'NIC TX': {
-    title: 'NIC Transmit',
-    description: 'Packet sent out through network interface hardware.',
-    details: 'Final step: packet converted to electrical signals and transmitted on wire/wireless.'
   },
 
   // === OUTBOUND PIPELINE ===

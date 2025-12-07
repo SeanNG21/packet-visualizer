@@ -13,8 +13,6 @@ export const HOOK_ICONS = {
 export const PIPELINE_DEFINITIONS = {
   Inbound: {
     mainFlow: [
-      { name: 'NIC', icon: '📡', color: '#2196f3' },
-      { name: 'Driver (NAPI)', icon: '🚗', color: '#1976d2' },
       { name: 'GRO', icon: '🔄', color: '#0d47a1' },
       { name: 'TC Ingress', icon: '🚦', color: '#01579b' },
       { name: 'Netfilter PREROUTING', icon: '🔧', color: '#006064' },
@@ -31,7 +29,6 @@ export const PIPELINE_DEFINITIONS = {
       'Forward': [
         { name: 'Netfilter FORWARD', icon: '🔀', color: '#fb8c00' },
         { name: 'Netfilter POSTROUTING', icon: '⚙️', color: '#f57c00' },
-        { name: 'NIC TX', icon: '📤', color: '#ef6c00' },
       ]
     }
   },
@@ -43,6 +40,5 @@ export const PIPELINE_DEFINITIONS = {
     { name: 'NAT POSTROUTING', icon: '⚙️', color: '#558b2f' },
     { name: 'TC Egress', icon: '🚦', color: '#689f38' },
     { name: 'Driver TX', icon: '🚗', color: '#7cb342' },
-    { name: 'NIC', icon: '📡', color: '#8bc34a' },
   ]
 };
