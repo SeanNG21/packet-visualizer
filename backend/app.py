@@ -426,11 +426,16 @@ class PacketTrace:
             return
         self._func_last_seen[dedup_key] = event.timestamp
 
+        # node is the same as layer (pipeline node name)
+        node = layer
+
         event_dict = {
             'timestamp': event.timestamp,
             'trace_type': 'function_call',
             'function': func_name,
             'layer': layer,
+            'node': node,         # NEW: Add node for pipeline visualization
+            'direction': direction,  # NEW: Add direction (Inbound/Outbound/Forward)
             'cpu_id': event.cpu_id,
             'comm': event.comm
         }
@@ -476,6 +481,76 @@ class PacketTrace:
             return None
         return socket.inet_ntoa(ip.to_bytes(4, byteorder='little'))
 
+    def _build_realtime_stats(self) -> Dict:
+        """
+        Build realtime-like pipeline statistics from pipeline_stages.
+        Returns a structure similar to realtime's pipeline stats.
+        """
+        # Group pipeline stages by direction
+        stats_by_direction = {
+            'Inbound': defaultdict(int),
+            'Outbound': defaultdict(int),
+            'Forward': defaultdict(int)
+        }
+
+        # Build edges (transitions between layers)
+        edges_by_direction = {
+            'Inbound': defaultdict(int),
+            'Outbound': defaultdict(int),
+            'Forward': defaultdict(int)
+        }
+
+        prev_layer = None
+        prev_direction = None
+
+        for stage in sorted(self.pipeline_stages, key=lambda x: x['timestamp']):
+            layer = stage['layer']
+            direction = stage['direction']
+
+            # Count packets per layer per direction
+            stats_by_direction[direction][layer] += 1
+
+            # Track edges (layer transitions)
+            if prev_layer and prev_direction == direction:
+                edge_key = f"{prev_layer} -> {layer}"
+                edges_by_direction[direction][edge_key] += 1
+
+            prev_layer = layer
+            prev_direction = direction
+
+        # Format output similar to realtime pipeline stats
+        pipelines = {}
+        for direction in ['Inbound', 'Outbound', 'Forward']:
+            if stats_by_direction[direction]:
+                nodes = []
+                for layer, count in stats_by_direction[direction].items():
+                    nodes.append({
+                        'name': layer,
+                        'count': count,
+                        'packets_in': count
+                    })
+
+                edges = []
+                for edge_key, count in edges_by_direction[direction].items():
+                    from_node, to_node = edge_key.split(' -> ')
+                    edges.append({
+                        'from': from_node,
+                        'to': to_node,
+                        'count': count
+                    })
+
+                pipelines[direction] = {
+                    'nodes': nodes,
+                    'edges': edges,
+                    'total_packets': len([s for s in self.pipeline_stages if s['direction'] == direction])
+                }
+
+        return {
+            'pipelines': pipelines,
+            'total_stages': len(self.pipeline_stages),
+            'unique_layers': len(set(s['layer'] for s in self.pipeline_stages))
+        }
+
     def is_valuable_trace(self) -> bool:
         if self.src_port in EXCLUDED_PORTS or self.dst_port in EXCLUDED_PORTS:
             return False
@@ -519,6 +594,8 @@ class PacketTrace:
                         'timestamp': event['timestamp'],
                         'function': event['function'],
                         'layer': event['layer'],
+                        'node': event.get('node', event['layer']),  # NEW: Include node
+                        'direction': event.get('direction', 'Unknown'),  # NEW: Include direction
                         'cpu_id': event['cpu_id'],
                         'comm': event['comm']
                     })
@@ -528,6 +605,9 @@ class PacketTrace:
                     if trace_type == 'chain_exit' and event.get('chain_depth', 0) > 0:
                         continue  # Skip nested chain exits (only keep main chain exit)
                     nft_events.append(event)
+
+            # NEW: Build realtime_like_stats from pipeline_stages
+            realtime_like_stats = self._build_realtime_stats()
 
             # FIX: Branch detection - check ALL events, not just last 3
             branch = "UNKNOWN"
@@ -575,7 +655,8 @@ class PacketTrace:
                 'events': simplified_events,
                 'nft_events': nft_events,
                 'all_events_count': len(simplified_events),
-                'nft_events_count': len(nft_events)
+                'nft_events_count': len(nft_events),
+                'realtime_like_stats': realtime_like_stats  # NEW: Add pipeline stats like realtime
             }
 
         function_events = []

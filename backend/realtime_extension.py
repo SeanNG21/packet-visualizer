@@ -120,58 +120,7 @@ LAYER_ORDER = ["Ingress", "L2", "IP", "Firewall", "Socket", "Egress"]
 # refine_layer_by_hook imported from pipeline_model
 
 # detect_packet_direction imported from pipeline_model
-
-def detect_packet_direction_new(func_name: str, layer: str, hook: int) -> str:
-    """
-    Detect packet direction (Inbound or Outbound) based on function name, layer, and hook.
-
-    Hook-based detection (most reliable):
-    - PRE_ROUTING (0), LOCAL_IN (1), FORWARD (2) → Inbound
-    - LOCAL_OUT (3), POST_ROUTING (4) → Outbound
-    """
-    # Hook-based detection (most reliable)
-    if hook in [0, 1, 2]:  # PREROUTING, INPUT, FORWARD
-        return 'Inbound'
-    elif hook in [3, 4]:  # OUTPUT, POSTROUTING
-        return 'Outbound'
-
-    # Layer-based detection
-    inbound_layers = [
-        'GRO', 'TC Ingress',
-        'Netfilter PREROUTING', 'Netfilter INPUT', 'Netfilter FORWARD',
-        'Conntrack', 'NAT PREROUTING', 'Routing Decision',
-        'Local Delivery', 'Socket'
-    ]
-    outbound_layers = [
-        'Application', 'TCP/UDP Output', 'Netfilter OUTPUT',
-        'Routing Lookup', 'NAT', 'TC Egress', 'Driver TX'
-    ]
-
-    if layer in inbound_layers:
-        return 'Inbound'
-    if layer in outbound_layers:
-        return 'Outbound'
-
-    # Function name heuristics
-    func_lower = func_name.lower()
-    inbound_keywords = ['rcv', 'receive', 'input', 'ingress', 'deliver']
-    outbound_keywords = ['sendmsg', 'xmit', 'transmit', 'output', 'egress']
-
-    for keyword in inbound_keywords:
-        if keyword in func_lower:
-            return 'Inbound'
-    for keyword in outbound_keywords:
-        if keyword in func_lower:
-            return 'Outbound'
-
-    # TCP/UDP and Forward are special
-    if layer in ['TCP/UDP', 'Forward']:
-        if 'sendmsg' in func_lower:
-            return 'Outbound'
-        return 'Inbound'
-
-    # Default to Inbound
-    return 'Inbound'
+# Using unified version - no local duplicate needed
 
 # ============================================
 # DATA STRUCTURES
@@ -641,12 +590,12 @@ class RealtimeStats:
                 self.packet_verdicts['ACCEPT'] += 1
 
     def _detect_direction(self, hook_name: str, layer_name: str, function: str, hook: int) -> str:
-        """Detect packet direction (Inbound or Outbound) using new pipeline mapping"""
-        # First try to use function-based detection
+        """Detect packet direction (Inbound or Outbound) using unified pipeline mapping"""
+        # First try to use function-based detection with unified mapping
         if function and function in FUNCTION_TO_LAYER:
             base_layer = FUNCTION_TO_LAYER[function]
             refined_layer = refine_layer_by_hook(function, base_layer, hook)
-            return detect_packet_direction_new(function, refined_layer, hook)
+            return detect_packet_direction(function, refined_layer, hook)
 
         # Fallback to hook-based detection
         if hook_name in ['PRE_ROUTING', 'LOCAL_IN', 'FORWARD']:
@@ -2144,12 +2093,12 @@ class SessionStatsTracker:
             self.total_packets = max(self.total_packets, sum(h['packets_total'] for h in self.hooks.values()) // max(len(self.hooks), 1))
     
     def _detect_direction(self, hook_name: str, layer_name: str, function: str, hook: int) -> str:
-        """Detect packet direction (Inbound or Outbound)"""
-        # First try to use function-based detection
+        """Detect packet direction (Inbound or Outbound) using unified pipeline mapping"""
+        # First try to use function-based detection with unified mapping
         if function and function in FUNCTION_TO_LAYER:
             base_layer = FUNCTION_TO_LAYER[function]
             refined_layer = refine_layer_by_hook(function, base_layer, hook)
-            return detect_packet_direction_new(function, refined_layer, hook)
+            return detect_packet_direction(function, refined_layer, hook)
 
         # Fallback to hook-based detection
         if hook_name in ['PRE_ROUTING', 'LOCAL_IN', 'FORWARD']:
