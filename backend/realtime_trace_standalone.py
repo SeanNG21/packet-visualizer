@@ -166,6 +166,15 @@ class VerboseTracer:
                 ]
 
             event = ct.cast(data, ct.POINTER(TraceEvent)).contents
+
+            # FILTER: Skip events with no SKB address (noise from NFT_CHAIN/NF_VERDICT)
+            if event.skb_addr == 0:
+                return
+
+            # FILTER: Skip events with all-zero packet data (invalid/incomplete extraction)
+            if event.protocol == 0 and event.src_ip == 0 and event.dst_ip == 0:
+                return
+
             self.event_count += 1
 
             # Resolve function name

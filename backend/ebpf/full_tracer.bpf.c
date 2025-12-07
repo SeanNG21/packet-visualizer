@@ -620,9 +620,36 @@ int kretprobe__nft_do_chain(struct pt_regs *ctx)
         evt.length = stored->length;
     }
 
+    // CRITICAL: Skip events with no valid SKB address
+    // These are noise events that can't be correlated with packets
+    if (evt.skb_addr == 0) {
+        // Clean up depth tracking before returning
+        if (depth_ptr && *depth_ptr > 0) {
+            u8 new_depth = *depth_ptr - 1;
+            depth_map.update(&tid, &new_depth);
+        } else {
+            skb_info_map.delete(&tid);
+            depth_map.delete(&tid);
+        }
+        return 0;
+    }
+
     // Enrich from cache if stored event had no info
     if (evt.protocol == 0) {
         enrich_from_packet_cache(&evt);
+    }
+
+    // ADDITIONAL VALIDATION: Skip events with all-zero packet data
+    if (evt.protocol == 0 && evt.src_ip == 0 && evt.dst_ip == 0) {
+        // Clean up depth tracking before returning
+        if (depth_ptr && *depth_ptr > 0) {
+            u8 new_depth = *depth_ptr - 1;
+            depth_map.update(&tid, &new_depth);
+        } else {
+            skb_info_map.delete(&tid);
+            depth_map.delete(&tid);
+        }
+        return 0;
     }
 
     if (verdict == 3u) {
@@ -735,6 +762,7 @@ int kprobe__dev_gro_receive(struct pt_regs *ctx)
     evt.pid = (u32)(tid >> 32);
     evt.event_type = EVENT_TYPE_GRO_IN;
     evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
 
     // Extract packet info using early-layer extraction (GRO is very early)
     int success = extract_packet_info_from_skb_early(skb, &evt);
@@ -781,6 +809,7 @@ int kprobe__tcf_classify(struct pt_regs *ctx)
     evt.pid = (u32)(tid >> 32);
     evt.event_type = EVENT_TYPE_TC_IN;
     evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
 
     // Extract packet info using early-layer extraction (TC Ingress is early)
     int success = extract_packet_info_from_skb_early(skb, &evt);
@@ -883,6 +912,7 @@ int kprobe__nf_conntrack_in(struct pt_regs *ctx)
     evt.hook = (u8)hooknum;
     evt.pf = pf;
     evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
 
     // Extract packet info
     int success = extract_packet_info_from_skb(skb, &evt);
@@ -991,6 +1021,7 @@ int kprobe__ip_route_input_noref(struct pt_regs *ctx)
     evt.pid = (u32)(tid >> 32);
     evt.event_type = EVENT_TYPE_ROUTE_IN;
     evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
 
     // Extract packet info
     int success = extract_packet_info_from_skb(skb, &evt);
@@ -1081,6 +1112,7 @@ int kprobe__tcp_v4_rcv(struct pt_regs *ctx)
     evt.event_type = EVENT_TYPE_TCP_IN;
     evt.protocol = 6;  // TCP
     evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
 
     // Extract packet info
     int success = extract_packet_info_from_skb(skb, &evt);
@@ -1171,6 +1203,7 @@ int kprobe____udp4_lib_rcv(struct pt_regs *ctx)
     evt.event_type = EVENT_TYPE_UDP_IN;
     evt.protocol = 17;  // UDP
     evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
 
     // Extract packet info
     int success = extract_packet_info_from_skb(skb, &evt);
@@ -1219,6 +1252,7 @@ int kprobe__tcp_queue_rcv(struct pt_regs *ctx)
     evt.event_type = EVENT_TYPE_SOCK_TCP_IN;
     evt.protocol = 6;  // TCP
     evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
 
     // Extract packet info
     int success = extract_packet_info_from_skb(skb, &evt);
@@ -1266,6 +1300,7 @@ int kprobe__udp_queue_rcv_skb(struct pt_regs *ctx)
     evt.event_type = EVENT_TYPE_SOCK_UDP_IN;
     evt.protocol = 17;  // UDP
     evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
 
     // Extract packet info
     int success = extract_packet_info_from_skb(skb, &evt);
@@ -1331,13 +1366,40 @@ int kretprobe__nf_hook_slow(struct pt_regs *ctx)
 
     u32 verdict = decode_verdict(rax_s32, rax_u32);
 
+    // Get skb_addr BEFORE emitting event
+    u64 *skb_addr_ptr = hook_skb_map.lookup(&tid);
+    if (!skb_addr_ptr) {
+        return 0;  // No SKB tracked, skip
+    }
+
+    u64 skb_addr = *skb_addr_ptr;
+
+    // CRITICAL: Skip events with no valid SKB address
+    // These are noise events that can't be correlated with packets
+    if (skb_addr == 0) {
+        hook_skb_map.delete(&tid);
+        return 0;
+    }
+
     struct trace_event evt = {};
     evt.timestamp = bpf_ktime_get_ns();
     evt.cpu_id = bpf_get_smp_processor_id();
     evt.pid = (u32)(tid >> 32);
     evt.event_type = EVENT_TYPE_NF_VERDICT;
+    evt.skb_addr = skb_addr;  // NOW we set the SKB address
     evt.verdict_raw = rax_s32;
     evt.verdict = verdict;
+
+    // Enrich from packet cache
+    enrich_from_packet_cache(&evt);
+
+    // ADDITIONAL VALIDATION: Skip events with all-zero packet data
+    if (evt.protocol == 0 && evt.src_ip == 0 && evt.dst_ip == 0) {
+        hook_map.delete(&skb_addr);
+        hook_skb_map.delete(&tid);
+        packet_info_map.delete(&skb_addr);
+        return 0;
+    }
 
     if (verdict == 3u) {
         evt.queue_num = (rax_u32 >> 16) & 0xFFFFu;
@@ -1348,14 +1410,10 @@ int kretprobe__nf_hook_slow(struct pt_regs *ctx)
     events.perf_submit(ctx, &evt, sizeof(evt));
 
     // MEMORY LEAK FIX: Cleanup hook_map entry after processing
-    u64 *skb_addr_ptr = hook_skb_map.lookup(&tid);
-    if (skb_addr_ptr) {
-        u64 skb_addr = *skb_addr_ptr;
-        hook_map.delete(&skb_addr);
-        hook_skb_map.delete(&tid);
-        // Also cleanup packet cache
-        packet_info_map.delete(&skb_addr);
-    }
+    hook_map.delete(&skb_addr);
+    hook_skb_map.delete(&tid);
+    // Also cleanup packet cache
+    packet_info_map.delete(&skb_addr);
 
     return 0;
 }
