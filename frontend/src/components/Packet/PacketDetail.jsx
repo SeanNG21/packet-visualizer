@@ -134,7 +134,28 @@ const PacketDetail = ({ packet, onClose }) => {
             <span className="highlight-nft">{packet.nft_events_count || packet.nft_events.length}</span>
           </div>
         )}
+        {packet.layer_verdict_count !== undefined && packet.layer_verdict_count > 0 && (
+          <div className="info-item">
+            <label>Layer Verdicts</label>
+            <span className="highlight-layer-verdict">{packet.layer_verdict_count}</span>
+          </div>
+        )}
       </div>
+
+      {/* Layer Verdict Breakdown Section */}
+      {packet.layer_verdicts_by_type && Object.keys(packet.layer_verdicts_by_type).length > 0 && (
+        <div className="layer-verdicts-section">
+          <h5>Layer Verdict Breakdown</h5>
+          <div className="verdict-breakdown-grid">
+            {Object.entries(packet.layer_verdicts_by_type).map(([verdict, count]) => (
+              <div key={verdict} className="verdict-item">
+                <span className={`verdict-badge verdict-${verdict.toLowerCase()}`}>{verdict}</span>
+                <span className="verdict-count">{count}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Layer Counts Section */}
       {packet.layer_counts && Object.keys(packet.layer_counts).length > 0 && (
@@ -257,12 +278,28 @@ const PacketDetail = ({ packet, onClose }) => {
                           <div className="timeline-main-info">
                             <span className="function-arrow">→</span>
                             <span className="function-name">{event.function}</span>
+                            {event.layer_verdict && (
+                              <>
+                                <span className="arrow">→</span>
+                                <span className={`layer-verdict-badge verdict-${event.layer_verdict.toLowerCase()}`}>
+                                  {event.layer_verdict} (Layer)
+                                </span>
+                              </>
+                            )}
                           </div>
                           <div className="timeline-meta">
                             {event.layer && (
                               <span className="meta-item">
                                 <span className="meta-label">Layer:</span>
                                 <span className="meta-value">{event.layer}</span>
+                              </span>
+                            )}
+                            {event.layer_verdict && (
+                              <span className="meta-item">
+                                <span className="meta-label">Layer Verdict:</span>
+                                <span className={`meta-value verdict-${event.layer_verdict.toLowerCase()}`}>
+                                  {event.layer_verdict} (Code: {event.layer_verdict_code})
+                                </span>
                               </span>
                             )}
                             <span className="meta-item">

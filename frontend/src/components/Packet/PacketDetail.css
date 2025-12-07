@@ -279,6 +279,81 @@
   color: #ffffff;
 }
 
+/* Layer Verdict Badges - Distinct from NFT verdicts */
+.layer-verdict-badge {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 12px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  border: 2px solid;
+  opacity: 0.9;
+}
+
+.layer-verdict-badge.verdict-drop {
+  background: rgba(244, 67, 54, 0.2);
+  border-color: #f44336;
+  color: #ff5252;
+}
+
+.layer-verdict-badge.verdict-accept {
+  background: rgba(76, 175, 80, 0.2);
+  border-color: #4caf50;
+  color: #69f0ae;
+}
+
+.layer-verdict-badge.verdict-stolen,
+.layer-verdict-badge.verdict-queue {
+  background: rgba(156, 39, 176, 0.2);
+  border-color: #9c27b0;
+  color: #ce93d8;
+}
+
+/* Layer Verdict Breakdown Section */
+.layer-verdicts-section {
+  margin-top: 20px;
+  padding-top: 15px;
+  border-top: 1px solid #333;
+}
+
+.layer-verdicts-section h5 {
+  margin: 0 0 12px 0;
+  color: #ffa726;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.verdict-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.verdict-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.verdict-count {
+  font-weight: 600;
+  color: #ffffff;
+  font-size: 0.95rem;
+}
+
+.highlight-layer-verdict {
+  color: #ffa726;
+  font-weight: 600;
+}
+
 /* Function Flow */
 .flow-layers {
   display: flex;

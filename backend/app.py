@@ -336,6 +336,10 @@ class PacketTrace:
     drop_timestamp: Optional[int] = None
     drop_verdict_code: Optional[int] = None
 
+    # NEW: Layer verdict tracking (separate from NFT verdicts)
+    layer_verdict_count: int = 0  # Total layer verdicts
+    layer_verdicts_by_type: Dict[str, int] = None  # Verdict breakdown (ACCEPT, DROP, etc.)
+
     functions_called: List[str] = None
     unique_functions: int = 0
 
@@ -352,6 +356,8 @@ class PacketTrace:
             self.pipeline_stages = []
         if self.layer_counts is None:
             self.layer_counts = defaultdict(int)
+        if self.layer_verdicts_by_type is None:
+            self.layer_verdicts_by_type = defaultdict(int)
 
         self._func_last_seen = {}
 
@@ -464,6 +470,10 @@ class PacketTrace:
             verdict_str = self._verdict_str(event.verdict)
             event_dict['layer_verdict'] = verdict_str
             event_dict['layer_verdict_code'] = event.verdict
+
+            # Count layer verdicts (separate from NFT verdicts)
+            self.layer_verdict_count += 1
+            self.layer_verdicts_by_type[verdict_str] += 1
 
             # CRITICAL: Track layer drops (unified with realtime)
             if verdict_str == 'DROP' and not self.layer_drop_detected:
@@ -723,6 +733,8 @@ class PacketTrace:
                 'final_verdict': final_verdict,  # UNIFIED: Layer drop or NFT verdict
                 'total_rules_evaluated': self.total_rules_evaluated,
                 'verdict_changes': self.verdict_changes,
+                'layer_verdict_count': self.layer_verdict_count,  # NEW: Layer verdict count
+                'layer_verdicts_by_type': dict(self.layer_verdicts_by_type),  # NEW: Layer verdict breakdown
                 'events': simplified_events,
                 'nft_events': nft_events,
                 'all_events_count': len(simplified_events),
@@ -875,6 +887,10 @@ class TraceSession:
             'Inbound': defaultdict(int),
             'Outbound': defaultdict(int)
         }
+
+        # NEW: Verdict tracking (separate for NFT and layer verdicts)
+        self.nft_verdicts = defaultdict(int)  # NFT verdict counts
+        self.layer_verdicts = defaultdict(int)  # Layer verdict counts (conntrack, tc, routing, etc.)
 
         # NEW: Unified session engine for full mode
         self.session_engine: Optional[SessionEngine] = None
@@ -1403,6 +1419,11 @@ class TraceSession:
                     EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP
                 ]
 
+                # NEW: Count layer verdicts (separate from NFT verdicts)
+                if is_verdict_event and event.verdict != 255:
+                    verdict_name = self._verdict_str(event.verdict)
+                    self.layer_verdicts[verdict_name] += 1
+
                 universal_event = UniversalEvent(
                     timestamp=event.timestamp, cpu_id=event.cpu_id, pid=event.pid,
                     skb_addr=event.skb_addr, func_name=func_name,
@@ -1449,6 +1470,11 @@ class TraceSession:
                     comm=event.comm.decode('utf-8', errors='ignore')
                 )
                 trace.add_nft_event(nft_event)
+
+                # NEW: Count NFT verdicts (only for chain_exit events = trace_type 0)
+                if event.event_type == 1 and event.verdict != 255:  # chain_exit (event_type = 1)
+                    verdict_name = self._verdict_str(event.verdict)
+                    self.nft_verdicts[verdict_name] += 1
 
                 if REALTIME_AVAILABLE and realtime:
                     try:
@@ -1589,6 +1615,10 @@ class TraceSession:
                 },
                 'inbound_packets': sum(1 for t in self.completed_traces if t.direction == 'Inbound'),
                 'outbound_packets': sum(1 for t in self.completed_traces if t.direction == 'Outbound'),
+                'layer_verdicts': dict(self.layer_verdicts),
+                'nft_verdicts': dict(self.nft_verdicts),
+                'total_layer_verdicts': sum(self.layer_verdicts.values()),
+                'total_nft_verdicts': sum(self.nft_verdicts.values())
             })
 
         if self.mode in ['nft', 'full']:
@@ -1626,7 +1656,11 @@ class TraceSession:
                     'stats': {
                         'Inbound': dict(self.stats_by_direction_layer['Inbound']),
                         'Outbound': dict(self.stats_by_direction_layer['Outbound'])
-                    }
+                    },
+                    'layer_verdicts': dict(self.layer_verdicts),
+                    'nft_verdicts': dict(self.nft_verdicts),
+                    'total_layer_verdicts': sum(self.layer_verdicts.values()),
+                    'total_nft_verdicts': sum(self.nft_verdicts.values())
                 })
 
             return stats
