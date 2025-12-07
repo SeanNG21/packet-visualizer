@@ -322,6 +322,13 @@ class PacketTrace:
     total_rules_evaluated: int = 0
     verdict_changes: int = 0
 
+    # NEW: Layer drop tracking (unified with realtime)
+    layer_drop_detected: bool = False
+    drop_layer: Optional[str] = None
+    drop_function: Optional[str] = None
+    drop_timestamp: Optional[int] = None
+    drop_verdict_code: Optional[int] = None
+
     functions_called: List[str] = None
     unique_functions: int = 0
 
@@ -450,6 +457,14 @@ class PacketTrace:
             verdict_str = self._verdict_str(event.verdict)
             event_dict['layer_verdict'] = verdict_str
             event_dict['layer_verdict_code'] = event.verdict
+
+            # CRITICAL: Track layer drops (unified with realtime)
+            if verdict_str == 'DROP' and not self.layer_drop_detected:
+                self.layer_drop_detected = True
+                self.drop_layer = layer
+                self.drop_function = func_name
+                self.drop_timestamp = event.timestamp
+                self.drop_verdict_code = event.verdict
 
         # NEW: Add error if present
         if event.error_code > 0:
@@ -664,7 +679,25 @@ class PacketTrace:
             elif self.direction == "Outbound":
                 branch = "OUTPUT"
 
-            return {
+            # CRITICAL: Unified verdict logic (session trace + realtime)
+            # Priority: Layer drop > NFT verdict > Default ACCEPT
+            if self.layer_drop_detected:
+                final_verdict = "DROP"
+                drop_info = {
+                    'reason': 'layer_drop',
+                    'layer': self.drop_layer,
+                    'function': self.drop_function,
+                    'timestamp': self.drop_timestamp,
+                    'verdict_code': self.drop_verdict_code
+                }
+            elif self.final_verdict_str:
+                final_verdict = self.final_verdict_str
+                drop_info = None
+            else:
+                final_verdict = "ACCEPT"
+                drop_info = None
+
+            result = {
                 'skb_addr': hex(self.skb_addr) if self.skb_addr > 0 else f"synthetic_{self.skb_addr}",
                 'protocol': self.protocol,
                 'protocol_name': self._protocol_name(self.protocol),
@@ -680,7 +713,7 @@ class PacketTrace:
                 'functions_path': self.functions_called,
                 'unique_functions': self.unique_functions,
                 'total_functions_called': total_function_calls,
-                'final_verdict': self.final_verdict_str or "ACCEPT",
+                'final_verdict': final_verdict,  # UNIFIED: Layer drop or NFT verdict
                 'total_rules_evaluated': self.total_rules_evaluated,
                 'verdict_changes': self.verdict_changes,
                 'events': simplified_events,
@@ -689,6 +722,12 @@ class PacketTrace:
                 'nft_events_count': len(nft_events),
                 'realtime_like_stats': realtime_like_stats  # NEW: Add pipeline stats like realtime
             }
+
+            # Add drop_info if packet was dropped at any layer
+            if drop_info:
+                result['drop_info'] = drop_info
+
+            return result
 
         function_events = []
         nft_events = []
@@ -714,7 +753,25 @@ class PacketTrace:
                 })
                 seen_layers.add(layer)
 
-        return {
+        # CRITICAL: Unified verdict logic (same as full mode)
+        # Priority: Layer drop > NFT verdict > Default ACCEPT
+        if self.layer_drop_detected:
+            final_verdict = "DROP"
+            drop_info = {
+                'reason': 'layer_drop',
+                'layer': self.drop_layer,
+                'function': self.drop_function,
+                'timestamp': self.drop_timestamp,
+                'verdict_code': self.drop_verdict_code
+            }
+        elif self.final_verdict_str:
+            final_verdict = self.final_verdict_str
+            drop_info = None
+        else:
+            final_verdict = "ACCEPT"
+            drop_info = None
+
+        result = {
             'packet_id': hex(self.skb_addr) if self.skb_addr > 0 else f"synthetic_{self.skb_addr}",
             'skb_addr': hex(self.skb_addr) if self.skb_addr > 0 else f"synthetic_{self.skb_addr}",
 
@@ -735,7 +792,7 @@ class PacketTrace:
 
             'hook': self.hook,
             'hook_name': self._hook_name(self.hook),
-            'final_verdict': self.final_verdict_str,
+            'final_verdict': final_verdict,  # UNIFIED: Layer drop or NFT verdict
             'total_rules_evaluated': self.total_rules_evaluated,
             'verdict_changes': self.verdict_changes,
 
@@ -751,6 +808,12 @@ class PacketTrace:
             'nft_events': nft_events,
             'nft_events_count': len(nft_events),
         }
+
+        # Add drop_info if packet was dropped at any layer
+        if drop_info:
+            result['drop_info'] = drop_info
+
+        return result
 
     @staticmethod
     def _protocol_name(proto):
