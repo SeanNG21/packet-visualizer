@@ -119,7 +119,7 @@ LAYER_ORDER = ["Ingress", "L2", "IP", "Firewall", "Socket", "Egress"]
 
 # refine_layer_by_hook imported from pipeline_model
 
-    return base_layer
+# detect_packet_direction imported from pipeline_model
 
 def detect_packet_direction_new(func_name: str, layer: str, hook: int) -> str:
     """
