@@ -490,7 +490,7 @@ class RealtimeStats:
         self.pipeline_order = ['Inbound', 'Outbound', 'Local Delivery', 'Forward']
         self.pipelines: Dict[str, PipelineStats] = {
             'Inbound': PipelineStats(active_nodes={
-                'GRO', 'TC Ingress',
+                'GRO', 'TC Ingress', 'IP Receive',
                 'Netfilter PREROUTING', 'Conntrack', 'NAT PREROUTING', 'Routing Decision'
             }),
             'Outbound': PipelineStats(active_nodes={
@@ -1721,7 +1721,7 @@ class SessionStatsTracker:
         self.pipeline_order = ['Inbound', 'Outbound', 'Local Delivery', 'Forward']
         self.pipelines: Dict[str, PipelineStats] = {
             'Inbound': PipelineStats(active_nodes={
-                'GRO', 'TC Ingress',
+                'GRO', 'TC Ingress', 'IP Receive',
                 'Netfilter PREROUTING', 'Conntrack', 'NAT PREROUTING', 'Routing Decision'
             }),
             'Outbound': PipelineStats(active_nodes={

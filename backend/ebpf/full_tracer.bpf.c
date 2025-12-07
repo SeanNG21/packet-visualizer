@@ -1446,6 +1446,13 @@ int kretprobe__nf_hook_slow(struct pt_regs *ctx)
     evt.verdict_raw = rax_s32;
     evt.verdict = verdict;
 
+    // FIX: Read hook and pf from hook_map (saved by kprobe__nf_hook_slow)
+    struct hook_state *hs = hook_map.lookup(&skb_addr);
+    if (hs) {
+        evt.hook = hs->hook;
+        evt.pf = hs->pf;
+    }
+
     // Enrich from packet cache
     enrich_from_packet_cache(&evt);
 

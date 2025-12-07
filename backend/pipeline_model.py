@@ -132,6 +132,11 @@ FUNCTION_TO_LAYER = {
     'fib_validate_source': 'Routing Decision',
     'ip_route_output_key_hash': 'Routing',
 
+    # IP Receive (before local delivery decision)
+    'ip_rcv': 'IP Receive',
+    'ip_rcv_core': 'IP Receive',
+    'ip_rcv_finish': 'IP Receive',
+
     # Local Delivery
     'ip_local_deliver': 'Local Delivery',
     'ip_local_deliver_finish': 'Local Delivery',
@@ -212,6 +217,7 @@ PIPELINE_TOPOLOGY = {
         'nodes': [
             'GRO',
             'TC Ingress',
+            'IP Receive',           # ip_rcv, ip_rcv_finish
             'Netfilter PREROUTING',
             'Conntrack',
             'NAT PREROUTING',
@@ -223,7 +229,8 @@ PIPELINE_TOPOLOGY = {
         ],
         'edges': [
             ('GRO', 'TC Ingress'),
-            ('TC Ingress', 'Netfilter PREROUTING'),
+            ('TC Ingress', 'IP Receive'),
+            ('IP Receive', 'Netfilter PREROUTING'),
             ('Netfilter PREROUTING', 'Conntrack'),
             ('Conntrack', 'NAT PREROUTING'),
             ('NAT PREROUTING', 'Routing Decision'),
