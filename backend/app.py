@@ -89,6 +89,52 @@ CLEANUP_BATCH_SIZE = 1000
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
+# Event type constants matching BPF definitions in ebpf/full_tracer.bpf.c
+EVENT_TYPE_FUNCTION_CALL = 0
+EVENT_TYPE_NFT_CHAIN     = 1
+EVENT_TYPE_NFT_RULE      = 2
+EVENT_TYPE_NF_VERDICT    = 3
+
+# Layer-specific event types (NEW)
+EVENT_TYPE_GRO_IN        = 10
+EVENT_TYPE_TC_IN         = 11
+EVENT_TYPE_TC_VERDICT    = 12
+EVENT_TYPE_NAT_PRE_IN    = 13
+EVENT_TYPE_NAT_PRE_VERDICT = 14
+EVENT_TYPE_CT_IN         = 15
+EVENT_TYPE_CT_VERDICT    = 16
+EVENT_TYPE_ROUTE_IN      = 17
+EVENT_TYPE_ROUTE_VERDICT = 18
+EVENT_TYPE_TCP_IN        = 19
+EVENT_TYPE_TCP_DROP      = 20
+EVENT_TYPE_UDP_IN        = 21
+EVENT_TYPE_UDP_DROP      = 22
+EVENT_TYPE_SOCK_TCP_IN   = 23
+EVENT_TYPE_SOCK_UDP_IN   = 24
+EVENT_TYPE_SOCK_DROP     = 25
+
+# Event type to layer mapping (for verdict events)
+EVENT_TYPE_TO_LAYER = {
+    10: 'GRO',              # GRO_IN
+    11: 'TC Ingress',       # TC_IN
+    12: 'TC Ingress',       # TC_VERDICT
+    13: 'NAT PREROUTING',   # NAT_PRE_IN
+    14: 'NAT PREROUTING',   # NAT_PRE_VERDICT
+    15: 'Conntrack',        # CT_IN
+    16: 'Conntrack',        # CT_VERDICT
+    17: 'Routing Decision', # ROUTE_IN
+    18: 'Routing Decision', # ROUTE_VERDICT
+    19: 'TCP/UDP',          # TCP_IN
+    20: 'TCP/UDP',          # TCP_DROP
+    21: 'TCP/UDP',          # UDP_IN
+    22: 'TCP/UDP',          # UDP_DROP
+    23: 'Socket',           # SOCK_TCP_IN
+    24: 'Socket',           # SOCK_UDP_IN
+    25: 'Socket',           # SOCK_DROP
+    1: 'Netfilter',         # NFT_CHAIN
+    2: 'Netfilter',         # NFT_RULE
+    3: 'Netfilter',         # NF_VERDICT
+}
 
 FUNCTION_TO_LAYER = {
     'napi_gro_receive': 'NIC',
@@ -846,13 +892,23 @@ class TraceSession:
 
         # CRITICAL: Exclude functions that have dedicated kprobes or wrong prototypes
         # These functions should NOT be attached to trace_skb_func to avoid:
-        # 1. Double tracing (nft_do_chain, nft_immediate_eval)
-        # 2. Incorrect argument parsing (nf_hook_slow, nf_conntrack_in)
+        # 1. Double tracing
+        # 2. Incorrect argument parsing
         EXCLUDED_FROM_GENERIC_TRACE = {
-            'nft_do_chain',        # Has dedicated kprobe/kretprobe
-            'nft_immediate_eval',  # Has dedicated kprobe
-            'nf_hook_slow',        # Has dedicated kprobe/kretprobe
-            'nf_conntrack_in',     # Wrong prototype: func(struct sk_buff **pskb, ...)
+            # Optimized inbound layer functions
+            'dev_gro_receive',      # GRO: dedicated kprobe
+            'tcf_classify',         # TC Ingress: dedicated kprobe/kretprobe
+            'nf_conntrack_in',      # NAT PREROUTING + Conntrack: dedicated kprobe/kretprobe
+            'ip_route_input_noref', # Routing Decision: dedicated kprobe/kretprobe
+            'tcp_v4_rcv',           # TCP: dedicated kprobe
+            'tcp_v4_send_reset',    # TCP drop: dedicated kprobe
+            '__udp4_lib_rcv',       # UDP: dedicated kprobe
+            'tcp_queue_rcv',        # Socket: dedicated kprobe
+            'udp_queue_rcv_skb',    # Socket: dedicated kprobe
+            # Netfilter/NFT functions
+            'nft_do_chain',         # NFT: dedicated kprobe/kretprobe
+            'nft_immediate_eval',   # NFT: dedicated kprobe
+            'nf_hook_slow',         # Netfilter: dedicated kprobe/kretprobe
         }
 
         functions_to_trace = [
@@ -870,12 +926,50 @@ class TraceSession:
 
         self.bpf_full = BPF(text=bpf_code)
 
-        print("[*] Attaching DEDICATED NFT/Netfilter hooks...")
+        print("[*] Attaching DEDICATED layer-specific hooks...")
         print("[*] These functions use dedicated handlers (NOT trace_skb_func):")
         try:
+            # === Optimized Inbound Layer Hooks ===
+            # GRO
+            self.bpf_full.attach_kprobe(event="dev_gro_receive", fn_name="kprobe__dev_gro_receive")
+            print("    • dev_gro_receive: GRO entry")
+
+            # TC Ingress
+            self.bpf_full.attach_kprobe(event="tcf_classify", fn_name="kprobe__tcf_classify")
+            self.bpf_full.attach_kretprobe(event="tcf_classify", fn_name="kretprobe__tcf_classify")
+            print("    • tcf_classify: TC Ingress entry + verdict")
+
+            # NAT PREROUTING + Conntrack
+            self.bpf_full.attach_kprobe(event="nf_conntrack_in", fn_name="kprobe__nf_conntrack_in")
+            self.bpf_full.attach_kretprobe(event="nf_conntrack_in", fn_name="kretprobe__nf_conntrack_in")
+            print("    • nf_conntrack_in: NAT PREROUTING + Conntrack entry + verdict")
+
+            # Routing Decision
+            self.bpf_full.attach_kprobe(event="ip_route_input_noref", fn_name="kprobe__ip_route_input_noref")
+            self.bpf_full.attach_kretprobe(event="ip_route_input_noref", fn_name="kretprobe__ip_route_input_noref")
+            print("    • ip_route_input_noref: Routing Decision entry + verdict")
+
+            # TCP/UDP Transport
+            self.bpf_full.attach_kprobe(event="tcp_v4_rcv", fn_name="kprobe__tcp_v4_rcv")
+            print("    • tcp_v4_rcv: TCP transport entry")
+
+            self.bpf_full.attach_kprobe(event="tcp_v4_send_reset", fn_name="kprobe__tcp_v4_send_reset")
+            print("    • tcp_v4_send_reset: TCP drop (no socket)")
+
+            self.bpf_full.attach_kprobe(event="__udp4_lib_rcv", fn_name="kprobe____udp4_lib_rcv")
+            print("    • __udp4_lib_rcv: UDP transport entry")
+
+            # Socket Layer
+            self.bpf_full.attach_kprobe(event="tcp_queue_rcv", fn_name="kprobe__tcp_queue_rcv")
+            print("    • tcp_queue_rcv: TCP socket queue")
+
+            self.bpf_full.attach_kprobe(event="udp_queue_rcv_skb", fn_name="kprobe__udp_queue_rcv_skb")
+            print("    • udp_queue_rcv_skb: UDP socket queue")
+
+            # === Netfilter/NFT Hooks ===
             self.bpf_full.attach_kprobe(event="nf_hook_slow", fn_name="kprobe__nf_hook_slow")
             self.bpf_full.attach_kretprobe(event="nf_hook_slow", fn_name="kretprobe__nf_hook_slow")
-            print("    • nf_hook_slow: Tracks hook/pf for enrichment")
+            print("    • nf_hook_slow: Netfilter hook tracking")
 
             self.bpf_full.attach_kprobe(event="nft_do_chain", fn_name="kprobe__nft_do_chain")
             self.bpf_full.attach_kretprobe(event="nft_do_chain", fn_name="kretprobe__nft_do_chain")
@@ -884,9 +978,9 @@ class TraceSession:
             self.bpf_full.attach_kprobe(event="nft_immediate_eval", fn_name="kprobe__nft_immediate_eval")
             print("    • nft_immediate_eval: NFT rule evaluation")
 
-            print("[✓] All dedicated NFT hooks attached successfully")
+            print("[✓] All dedicated layer hooks attached successfully")
         except Exception as e:
-            print(f"[!] Warning: NFT hooks failed - {e}")
+            print(f"[!] Warning: Layer hooks failed - {e}")
 
         print("[*] Attaching packet path functions...")
 
@@ -1100,8 +1194,9 @@ class TraceSession:
                 ("rule_seq", ct.c_ushort), ("rule_handle", ct.c_ulonglong),
                 ("verdict_raw", ct.c_int), ("verdict", ct.c_uint),
                 ("queue_num", ct.c_ushort), ("has_queue_bypass", ct.c_ubyte),
+                ("error_code", ct.c_ubyte),
                 ("func_ip", ct.c_ulonglong), ("function_name", ct.c_char * 64),
-                ("comm", ct.c_char * 16),
+                ("comm", ct.c_char * 16), ("trace_type", ct.c_ubyte),
             ]
 
         event = ct.cast(data, ct.POINTER(FullEvent)).contents
@@ -1117,7 +1212,7 @@ class TraceSession:
             # FIX: Detect direction BEFORE creating packet_key to prevent OUTPUT/INPUT merge
             direction = "Unknown"
 
-            if event.event_type == 0:  # Function call event
+            if event.event_type == EVENT_TYPE_FUNCTION_CALL:  # Function call event
                 # Detect function name and direction first
                 func_name = kallsyms.lookup(event.func_ip)
                 if not func_name:
@@ -1129,12 +1224,18 @@ class TraceSession:
                     base_layer = FUNCTION_TO_LAYER[func_name]
                     layer = refine_layer_by_hook(func_name, base_layer, event.hook)
                     direction = detect_packet_direction(func_name, layer)
-            elif event.event_type in [1, 2, 3]:  # NFT events
+            elif event.event_type in [EVENT_TYPE_NFT_CHAIN, EVENT_TYPE_NFT_RULE, EVENT_TYPE_NF_VERDICT]:  # NFT events
                 # Detect direction from hook
                 if event.hook in [0, 1, 2]:  # PREROUTING, INPUT, FORWARD
                     direction = 'Inbound'
                 elif event.hook in [3, 4]:   # OUTPUT, POSTROUTING
                     direction = 'Outbound'
+            elif event.event_type >= 10 and event.event_type <= 25:  # Layer-specific events
+                # Get layer from event type
+                layer = EVENT_TYPE_TO_LAYER.get(event.event_type, 'Unknown')
+                # Inbound layers: GRO, TC Ingress, NAT PREROUTING, Conntrack, Routing Decision, TCP/UDP, Socket
+                # All these are inbound for now
+                direction = 'Inbound'
 
             # Create packet_key WITH direction
             packet_key = self._make_packet_key(
@@ -1192,6 +1293,65 @@ class TraceSession:
                             'func_name': func_name,
                             'layer': layer,         # ADD: Layer for pipeline node mapping
                             'direction': direction, # ADD: Direction (Inbound/Outbound)
+                            'verdict': event.verdict,
+                            'protocol': event.protocol,
+                            'src_ip': trace._format_ip(event.src_ip),
+                            'dst_ip': trace._format_ip(event.dst_ip),
+                            'timestamp': time.time(),
+                            'skb_addr': hex(event.skb_addr) if event.skb_addr else None
+                        }, self.session_id)
+                    except Exception as e:
+                        pass
+
+            elif event.event_type >= 10 and event.event_type <= 25:  # Layer-specific events
+                # Get layer and function name from event type
+                layer = EVENT_TYPE_TO_LAYER.get(event.event_type, 'Unknown')
+                func_name = event.function_name.decode('utf-8', errors='ignore').strip()
+                if not func_name:
+                    # Derive function name from event type
+                    event_type_func_map = {
+                        EVENT_TYPE_GRO_IN: 'dev_gro_receive',
+                        EVENT_TYPE_TC_IN: 'tcf_classify',
+                        EVENT_TYPE_TC_VERDICT: 'tcf_classify',
+                        EVENT_TYPE_NAT_PRE_IN: 'nf_conntrack_in',
+                        EVENT_TYPE_NAT_PRE_VERDICT: 'nf_conntrack_in',
+                        EVENT_TYPE_CT_IN: 'nf_conntrack_in',
+                        EVENT_TYPE_CT_VERDICT: 'nf_conntrack_in',
+                        EVENT_TYPE_ROUTE_IN: 'ip_route_input_noref',
+                        EVENT_TYPE_ROUTE_VERDICT: 'ip_route_input_noref',
+                        EVENT_TYPE_TCP_IN: 'tcp_v4_rcv',
+                        EVENT_TYPE_TCP_DROP: 'tcp_v4_send_reset',
+                        EVENT_TYPE_UDP_IN: '__udp4_lib_rcv',
+                        EVENT_TYPE_UDP_DROP: '__udp4_lib_rcv',
+                        EVENT_TYPE_SOCK_TCP_IN: 'tcp_queue_rcv',
+                        EVENT_TYPE_SOCK_UDP_IN: 'udp_queue_rcv_skb',
+                        EVENT_TYPE_SOCK_DROP: 'tcp_queue_rcv',
+                    }
+                    func_name = event_type_func_map.get(event.event_type, 'unknown')
+
+                # Update stats
+                self.stats_by_direction_layer[direction][layer] += 1
+                self.events_by_func[func_name] += 1
+
+                # Create universal event for layer-specific events
+                universal_event = UniversalEvent(
+                    timestamp=event.timestamp, cpu_id=event.cpu_id, pid=event.pid,
+                    skb_addr=event.skb_addr, func_name=func_name,
+                    protocol=event.protocol, src_ip=event.src_ip, dst_ip=event.dst_ip,
+                    src_port=event.src_port, dst_port=event.dst_port,
+                    length=event.length, comm=event.comm.decode('utf-8', errors='ignore')
+                )
+                hook_value = event.hook if hasattr(event, 'hook') else 255
+                trace.add_universal_event(universal_event, hook=hook_value)
+
+                # Send to realtime if available
+                if REALTIME_AVAILABLE and realtime:
+                    try:
+                        realtime.process_session_event({
+                            'hook': event.hook,
+                            'func_name': func_name,
+                            'layer': layer,
+                            'direction': direction,
                             'verdict': event.verdict,
                             'protocol': event.protocol,
                             'src_ip': trace._format_ip(event.src_ip),
