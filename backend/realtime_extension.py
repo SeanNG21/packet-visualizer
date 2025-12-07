@@ -140,8 +140,15 @@ EVENT_TYPE_SOCK_DROP     = 25
 
 PROTO_MAP = {
     1: "ICMP",
+    2: "IGMP",
+    4: "IPIP",      # IP-in-IP encapsulation
     6: "TCP",
     17: "UDP",
+    41: "IPv6",     # IPv6 encapsulation
+    47: "GRE",      # Generic Routing Encapsulation
+    50: "ESP",      # Encapsulating Security Payload
+    51: "AH",       # Authentication Header
+    58: "ICMPv6",
     132: "SCTP"
 }
 
