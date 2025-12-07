@@ -89,162 +89,16 @@ CLEANUP_BATCH_SIZE = 1000
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# Event type constants matching BPF definitions in ebpf/full_tracer.bpf.c
-EVENT_TYPE_FUNCTION_CALL = 0
-EVENT_TYPE_NFT_CHAIN     = 1
-EVENT_TYPE_NFT_RULE      = 2
-EVENT_TYPE_NF_VERDICT    = 3
+# Event type constants imported from pipeline_model
 
-# Layer-specific event types (NEW)
-EVENT_TYPE_GRO_IN        = 10
-EVENT_TYPE_TC_IN         = 11
-EVENT_TYPE_TC_VERDICT    = 12
-EVENT_TYPE_NAT_PRE_IN    = 13
-EVENT_TYPE_NAT_PRE_VERDICT = 14
-EVENT_TYPE_CT_IN         = 15
-EVENT_TYPE_CT_VERDICT    = 16
-EVENT_TYPE_ROUTE_IN      = 17
-EVENT_TYPE_ROUTE_VERDICT = 18
-EVENT_TYPE_TCP_IN        = 19
-EVENT_TYPE_TCP_DROP      = 20
-EVENT_TYPE_UDP_IN        = 21
-EVENT_TYPE_UDP_DROP      = 22
-EVENT_TYPE_SOCK_TCP_IN   = 23
-EVENT_TYPE_SOCK_UDP_IN   = 24
-EVENT_TYPE_SOCK_DROP     = 25
+# EVENT_TYPE_TO_LAYER imported from pipeline_model
 
-# Event type to layer mapping (for verdict events)
-EVENT_TYPE_TO_LAYER = {
-    10: 'GRO',              # GRO_IN
-    11: 'TC Ingress',       # TC_IN
-    12: 'TC Ingress',       # TC_VERDICT
-    13: 'NAT PREROUTING',   # NAT_PRE_IN
-    14: 'NAT PREROUTING',   # NAT_PRE_VERDICT
-    15: 'Conntrack',        # CT_IN
-    16: 'Conntrack',        # CT_VERDICT
-    17: 'Routing Decision', # ROUTE_IN
-    18: 'Routing Decision', # ROUTE_VERDICT
-    19: 'TCP/UDP',          # TCP_IN
-    20: 'TCP/UDP',          # TCP_DROP
-    21: 'TCP/UDP',          # UDP_IN
-    22: 'TCP/UDP',          # UDP_DROP
-    23: 'Socket',           # SOCK_TCP_IN
-    24: 'Socket',           # SOCK_UDP_IN
-    25: 'Socket',           # SOCK_DROP
-    1: 'Netfilter',         # NFT_CHAIN
-    2: 'Netfilter',         # NFT_RULE
-    3: 'Netfilter',         # NF_VERDICT
-}
-
-FUNCTION_TO_LAYER = {
-    'napi_gro_receive': 'NIC',
-    'netif_receive_skb': 'NIC',
-    'netif_receive_skb_list_internal': 'NIC',
-
-    'napi_poll': 'Driver (NAPI)',
-    'net_rx_action': 'Driver (NAPI)',
-    'process_backlog': 'Driver (NAPI)',
-
-    'gro_normal_list': 'GRO',
-    'dev_gro_receive': 'GRO',
-    'skb_gro_receive': 'GRO',
-
-    'tcf_classify': 'TC Ingress',
-    'ingress_redirect': 'TC Ingress',
-    'dev_queue_xmit_nit': 'TC Ingress',
-
-    'nf_hook_slow': 'Netfilter',
-    'nf_hook_thresh': 'Netfilter',
-    'nf_reinject': 'Netfilter',
-
-    'nf_conntrack_in': 'Conntrack',
-    'nf_ct_invert_tuple': 'Conntrack',
-    'nf_confirm': 'Conntrack',
-
-    'nf_nat_ipv4_pre_routing': 'NAT PREROUTING',
-    'nf_nat_ipv4_fn': 'NAT',
-
-    # Routing Decision (NEW: Optimized routing tracing)
-    'ip_route_input_noref': 'Routing Decision',
-    'ip_route_input_slow': 'Routing Decision',
-    'fib_validate_source': 'Routing Decision',
-    'ip_route_output_key_hash': 'Routing',
-
-    'ip_local_deliver': 'Local Delivery',
-    'ip_local_deliver_finish': 'Local Delivery',
-
-    'nf_queue': 'Netfilter',
-
-    # TCP/UDP (NEW: Optimized TCP/UDP tracing)
-    'tcp_v4_rcv': 'TCP/UDP',
-    'tcp_v4_send_reset': 'TCP/UDP',  # NEW: TCP drop tracing
-    'tcp_v4_do_rcv': 'TCP/UDP',
-    'tcp_rcv_established': 'TCP/UDP',
-    '__udp4_lib_rcv': 'TCP/UDP',  # NEW: Optimized UDP tracing
-    'udp_rcv': 'TCP/UDP',
-    'udp_unicast_rcv_skb': 'TCP/UDP',
-
-    # Socket (NEW: Optimized socket queue tracing)
-    'tcp_queue_rcv': 'Socket',  # NEW: TCP socket queue
-    'udp_queue_rcv_skb': 'Socket',  # NEW: UDP socket queue
-    'sk_filter_trim_cap': 'Socket',
-
-    'ip_forward': 'Forward',
-    'ip_forward_finish': 'Forward',
-
-    'tcp_sendmsg': 'Application',
-    'udp_sendmsg': 'Application',
-
-    'tcp_write_xmit': 'TCP/UDP Output',
-    'tcp_transmit_skb': 'TCP/UDP Output',
-    'udp_send_skb': 'TCP/UDP Output',
-
-    'ip_route_output_flow': 'Routing Lookup',
-
-    'nf_nat_ipv4_out': 'NAT',
-    'nf_nat_ipv4_local_fn': 'NAT',
-
-    'sch_direct_xmit': 'TC Egress',
-
-    'dev_queue_xmit': 'Driver TX',
-    '__dev_queue_xmit': 'Driver TX',
-    'dev_hard_start_xmit': 'Driver TX',
-}
+# FUNCTION_TO_LAYER imported from pipeline_model (as UNIFIED_FUNCTION_TO_LAYER)
+FUNCTION_TO_LAYER = UNIFIED_FUNCTION_TO_LAYER
 
 FIXED_TRACE_FUNCTIONS = list(FUNCTION_TO_LAYER.keys())
 
-PIPELINE_STRUCTURE = {
-    'Inbound': [
-        'NIC',
-        'Driver (NAPI)',
-        'GRO',
-        'TC Ingress',
-        'Netfilter PREROUTING',
-        'Conntrack',
-        'NAT PREROUTING',
-        'Routing Decision',
-        'Local Delivery',
-        'Netfilter INPUT',
-        'TCP/UDP',
-        'Socket',
-        'Forward',
-        'Netfilter FORWARD',
-        'Netfilter POSTROUTING',
-        'NIC TX',
-    ],
-    'Outbound': [
-        'Application',
-        'TCP/UDP Output',
-        'Netfilter OUTPUT',
-        'Routing Lookup',
-        'Routing',
-        'NAT',
-        'Netfilter POSTROUTING',
-        'TC Egress',
-        'Driver TX',
-        'NIC',
-    ]
-}
+# PIPELINE_STRUCTURE replaced by PIPELINE_TOPOLOGY from pipeline_model
 
 LAYER_ORDER = {}
 for direction, layers in PIPELINE_STRUCTURE.items():
@@ -266,30 +120,7 @@ def is_blacklisted(func_name: str) -> bool:
     return False
 
 
-def refine_layer_by_hook(func_name: str, base_layer: str, hook: int) -> str:
-    if base_layer == 'Netfilter' or 'nf_hook' in func_name or 'nf_queue' in func_name:
-        hook_map = {
-            0: 'Netfilter PREROUTING',
-            1: 'Netfilter INPUT',
-            2: 'Netfilter FORWARD',
-            3: 'Netfilter OUTPUT',
-            4: 'Netfilter POSTROUTING',
-        }
-        return hook_map.get(hook, base_layer)
-
-    if 'NAT' in base_layer or 'nf_nat' in func_name:
-        if hook == 0:
-            return 'NAT PREROUTING'
-        elif hook in [3, 4]:
-            return 'NAT POSTROUTING'
-        return 'NAT'
-
-    if 'Routing' in base_layer:
-        if 'input' in func_name:
-            return 'Routing Decision'
-        elif 'output' in func_name:
-            return 'Routing Lookup'
-        return base_layer
+# refine_layer_by_hook imported from pipeline_model
 
     return base_layer
 
