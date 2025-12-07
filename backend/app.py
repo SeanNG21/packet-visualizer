@@ -158,15 +158,15 @@ def is_blacklisted(func_name: str) -> bool:
 
 def detect_packet_direction(func_name: str, layer: str) -> str:
     inbound_layers = [
-        'NIC', 'Driver (NAPI)', 'GRO', 'TC Ingress',
+        'NIC', 'Driver (NAPI)', 'GRO', 'TC Ingress', 'IP Receive',
         'Netfilter PREROUTING', 'Netfilter INPUT', 'Netfilter FORWARD',
-        'Conntrack', 'NAT PREROUTING', 'Routing Decision',
+        'Conntrack', 'Routing Decision',
         'Local Delivery', 'Socket'
     ]
 
     outbound_layers = [
         'Application', 'TCP/UDP Output', 'Netfilter OUTPUT',
-        'Routing Lookup', 'NAT POSTROUTING', 'TC Egress',
+        'Routing Lookup', 'TC Egress', 'Netfilter POSTROUTING',
         'Driver TX'
     ]
 
@@ -340,6 +340,9 @@ class PacketTrace:
     layer_verdict_count: int = 0  # Total layer verdicts
     layer_verdicts_by_type: Dict[str, int] = None  # Verdict breakdown (ACCEPT, DROP, etc.)
 
+    # NEW: Drop tracking per layer
+    drops_by_layer: Dict[str, int] = None  # Count drops for each layer
+
     functions_called: List[str] = None
     unique_functions: int = 0
 
@@ -358,6 +361,8 @@ class PacketTrace:
             self.layer_counts = defaultdict(int)
         if self.layer_verdicts_by_type is None:
             self.layer_verdicts_by_type = defaultdict(int)
+        if self.drops_by_layer is None:
+            self.drops_by_layer = defaultdict(int)
 
         self._func_last_seen = {}
 
@@ -475,7 +480,11 @@ class PacketTrace:
             self.layer_verdict_count += 1
             self.layer_verdicts_by_type[verdict_str] += 1
 
-            # CRITICAL: Track layer drops (unified with realtime)
+            # Count drops per layer (all drops, not just first)
+            if verdict_str == 'DROP':
+                self.drops_by_layer[layer] += 1
+
+            # CRITICAL: Track FIRST layer drop (for packet final verdict)
             if verdict_str == 'DROP' and not self.layer_drop_detected:
                 self.layer_drop_detected = True
                 self.drop_layer = layer
@@ -735,6 +744,8 @@ class PacketTrace:
                 'verdict_changes': self.verdict_changes,
                 'layer_verdict_count': self.layer_verdict_count,  # NEW: Layer verdict count
                 'layer_verdicts_by_type': dict(self.layer_verdicts_by_type),  # NEW: Layer verdict breakdown
+                'drops_by_layer': dict(self.drops_by_layer),  # NEW: Drop count per layer
+                'total_layer_drops': sum(self.drops_by_layer.values()),  # NEW: Total drops across all layers
                 'events': simplified_events,
                 'nft_events': nft_events,
                 'all_events_count': len(simplified_events),
@@ -892,6 +903,9 @@ class TraceSession:
         self.nft_verdicts = defaultdict(int)  # NFT verdict counts
         self.layer_verdicts = defaultdict(int)  # Layer verdict counts (conntrack, tc, routing, etc.)
 
+        # NEW: Drop tracking per layer
+        self.drops_by_layer = defaultdict(int)  # Count of DROP verdicts per layer
+
         # NEW: Unified session engine for full mode
         self.session_engine: Optional[SessionEngine] = None
         if mode == "full":
@@ -970,7 +984,7 @@ class TraceSession:
             # Optimized inbound layer functions
             'dev_gro_receive',      # GRO: dedicated kprobe
             'tcf_classify',         # TC Ingress: dedicated kprobe/kretprobe
-            'nf_conntrack_in',      # NAT PREROUTING + Conntrack: dedicated kprobe/kretprobe
+            'nf_conntrack_in',      # Conntrack: dedicated kprobe/kretprobe
             'ip_route_input_noref', # Routing Decision: dedicated kprobe/kretprobe
             'tcp_v4_rcv',           # TCP: dedicated kprobe
             'tcp_v4_send_reset',    # TCP drop: dedicated kprobe
@@ -991,7 +1005,7 @@ class TraceSession:
         self.functions = functions_to_trace
         print(f"[*] Fixed function set: {len(self.functions)} functions")
         print(f"[*] Excluded from generic trace: {', '.join(EXCLUDED_FROM_GENERIC_TRACE)}")
-        print(f"[*] Coverage: XDP, Driver, TC, IP (RX/FWD/TX), Netfilter, Routing, TCP, UDP, NAT, CT")
+        print(f"[*] Coverage: XDP, Driver, TC, IP (RX/FWD/TX), Netfilter, Routing, TCP, UDP, CT")
 
         with open(FULL_TRACER_PATH, 'r') as f:
             bpf_code = f.read()
@@ -1011,10 +1025,10 @@ class TraceSession:
             self.bpf_full.attach_kretprobe(event="tcf_classify", fn_name="kretprobe__tcf_classify")
             print("    • tcf_classify: TC Ingress entry + verdict")
 
-            # NAT PREROUTING + Conntrack
+            # Conntrack
             self.bpf_full.attach_kprobe(event="nf_conntrack_in", fn_name="kprobe__nf_conntrack_in")
             self.bpf_full.attach_kretprobe(event="nf_conntrack_in", fn_name="kretprobe__nf_conntrack_in")
-            print("    • nf_conntrack_in: NAT PREROUTING + Conntrack entry + verdict")
+            print("    • nf_conntrack_in: Conntrack entry + verdict")
 
             # Routing Decision
             self.bpf_full.attach_kprobe(event="ip_route_input_noref", fn_name="kprobe__ip_route_input_noref")
@@ -1059,7 +1073,7 @@ class TraceSession:
         layer_stats = {
             'XDP': 0, 'Driver RX': 0, 'Driver TX': 0, 'TC': 0,
             'IP RX': 0, 'IP Forward': 0, 'IP TX': 0,
-            'Netfilter': 0, 'ConnTrack': 0, 'NAT': 0, 'Routing': 0,
+            'Netfilter': 0, 'ConnTrack': 0, 'Routing': 0,
             'TCP': 0, 'UDP': 0, 'Other': 0
         }
 
@@ -1083,8 +1097,6 @@ class TraceSession:
                 return 'Netfilter'
             elif 'conntrack' in fname or 'nf_confirm' in fname:
                 return 'ConnTrack'
-            elif 'nat' in fname:
-                return 'NAT'
             elif 'route' in fname or 'fib_' in fname:
                 return 'Routing'
             elif 'tcp_' in fname:
@@ -1305,7 +1317,7 @@ class TraceSession:
             elif event.event_type >= 10 and event.event_type <= 25:  # Layer-specific events
                 # Get layer from event type
                 layer = EVENT_TYPE_TO_LAYER.get(event.event_type, 'Unknown')
-                # Inbound layers: GRO, TC Ingress, NAT PREROUTING, Conntrack, Routing Decision, TCP/UDP, Socket
+                # Inbound layers: GRO, TC Ingress, Conntrack, Routing Decision, TCP/UDP, Socket
                 # All these are inbound for now
                 direction = 'Inbound'
 
@@ -1423,6 +1435,10 @@ class TraceSession:
                 if is_verdict_event and event.verdict != 255:
                     verdict_name = self._verdict_str(event.verdict)
                     self.layer_verdicts[verdict_name] += 1
+
+                    # Count drops per layer
+                    if verdict_name == 'DROP':
+                        self.drops_by_layer[layer] += 1
 
                 universal_event = UniversalEvent(
                     timestamp=event.timestamp, cpu_id=event.cpu_id, pid=event.pid,
@@ -1618,7 +1634,9 @@ class TraceSession:
                 'layer_verdicts': dict(self.layer_verdicts),
                 'nft_verdicts': dict(self.nft_verdicts),
                 'total_layer_verdicts': sum(self.layer_verdicts.values()),
-                'total_nft_verdicts': sum(self.nft_verdicts.values())
+                'total_nft_verdicts': sum(self.nft_verdicts.values()),
+                'drops_by_layer': dict(self.drops_by_layer),
+                'total_drops': sum(self.drops_by_layer.values())
             })
 
         if self.mode in ['nft', 'full']:
@@ -1660,7 +1678,9 @@ class TraceSession:
                     'layer_verdicts': dict(self.layer_verdicts),
                     'nft_verdicts': dict(self.nft_verdicts),
                     'total_layer_verdicts': sum(self.layer_verdicts.values()),
-                    'total_nft_verdicts': sum(self.nft_verdicts.values())
+                    'total_nft_verdicts': sum(self.nft_verdicts.values()),
+                    'drops_by_layer': dict(self.drops_by_layer),
+                    'total_drops': sum(self.drops_by_layer.values())
                 })
 
             return stats
@@ -1903,11 +1923,6 @@ def get_fixed_functions():
             'functions': ['nf_conntrack_in', 'nf_confirm', 'nf_conntrack_alloc'],
             'hooks': ['PREROUTING', 'OUTPUT'],
             'description': 'Connection tracking subsystem'
-        },
-        'NAT (Network Address Translation)': {
-            'functions': ['nf_nat_ipv4_in', 'nf_nat_ipv4_out', 'nf_nat_ipv4_local_fn', 'nf_nat_ipv4_fn'],
-            'hooks': ['PREROUTING', 'POSTROUTING', 'OUTPUT'],
-            'description': 'Network address translation'
         },
         'Routing': {
             'functions': ['ip_route_input_slow', 'ip_route_input_noref', 'ip_route_output_key_hash', 'fib_validate_source'],

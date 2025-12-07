@@ -122,10 +122,6 @@ FUNCTION_TO_LAYER = {
     'nf_ct_invert_tuple': 'Conntrack',
     'nf_confirm': 'Conntrack',
 
-    # NAT
-    'nf_nat_ipv4_pre_routing': 'NAT PREROUTING',
-    'nf_nat_ipv4_fn': 'NAT',
-
     # Routing Decision
     'ip_route_input_noref': 'Routing Decision',
     'ip_route_input_slow': 'Routing Decision',
@@ -175,10 +171,6 @@ FUNCTION_TO_LAYER = {
     # Routing Lookup (outbound)
     'ip_route_output_flow': 'Routing Lookup',
 
-    # NAT (outbound)
-    'nf_nat_ipv4_out': 'NAT',
-    'nf_nat_ipv4_local_fn': 'NAT',
-
     # TC Egress
     'sch_direct_xmit': 'TC Egress',
 
@@ -193,8 +185,8 @@ EVENT_TYPE_TO_LAYER = {
     10: 'GRO',              # GRO_IN
     11: 'TC Ingress',       # TC_IN
     12: 'TC Ingress',       # TC_VERDICT
-    13: 'NAT PREROUTING',   # NAT_PRE_IN (actually Conntrack at PREROUTING hook)
-    14: 'NAT PREROUTING',   # NAT_PRE_VERDICT
+    13: 'Conntrack',        # NAT_PRE_IN (actually Conntrack at PREROUTING hook)
+    14: 'Conntrack',        # NAT_PRE_VERDICT (Conntrack verdict)
     15: 'Conntrack',        # CT_IN
     16: 'Conntrack',        # CT_VERDICT
     17: 'Routing Decision', # ROUTE_IN
@@ -220,7 +212,6 @@ PIPELINE_TOPOLOGY = {
             'IP Receive',           # ip_rcv, ip_rcv_finish
             'Netfilter PREROUTING',
             'Conntrack',
-            'NAT PREROUTING',
             'Routing Decision',
             'Local Delivery',
             'Netfilter INPUT',
@@ -232,8 +223,7 @@ PIPELINE_TOPOLOGY = {
             ('TC Ingress', 'IP Receive'),
             ('IP Receive', 'Netfilter PREROUTING'),
             ('Netfilter PREROUTING', 'Conntrack'),
-            ('Conntrack', 'NAT PREROUTING'),
-            ('NAT PREROUTING', 'Routing Decision'),
+            ('Conntrack', 'Routing Decision'),
             ('Routing Decision', 'Local Delivery'),
             ('Local Delivery', 'Netfilter INPUT'),
             ('Netfilter INPUT', 'TCP/UDP'),
@@ -246,7 +236,6 @@ PIPELINE_TOPOLOGY = {
             'TCP/UDP Output',
             'Netfilter OUTPUT',
             'Routing Lookup',
-            'NAT POSTROUTING',
             'Netfilter POSTROUTING',
             'TC Egress',
             'Driver TX',
@@ -255,8 +244,7 @@ PIPELINE_TOPOLOGY = {
             ('Application', 'TCP/UDP Output'),
             ('TCP/UDP Output', 'Netfilter OUTPUT'),
             ('Netfilter OUTPUT', 'Routing Lookup'),
-            ('Routing Lookup', 'NAT POSTROUTING'),
-            ('NAT POSTROUTING', 'Netfilter POSTROUTING'),
+            ('Routing Lookup', 'Netfilter POSTROUTING'),
             ('Netfilter POSTROUTING', 'TC Egress'),
             ('TC Egress', 'Driver TX'),
         ]
@@ -309,14 +297,6 @@ def refine_layer_by_hook(func_name: str, base_layer: str, hook: int) -> str:
         }
         return hook_map.get(hook, base_layer)
 
-    # NAT functions need hook context
-    if 'NAT' in base_layer or 'nf_nat' in func_name:
-        if hook == 0:
-            return 'NAT PREROUTING'
-        elif hook in [3, 4]:
-            return 'NAT POSTROUTING'
-        return 'NAT'
-
     # Routing functions
     if 'Routing' in base_layer:
         if 'input' in func_name:
@@ -342,15 +322,15 @@ def detect_packet_direction(func_name: str, layer: str, hook: int = 255) -> str:
     """
     # Define inbound/outbound/forward layers
     inbound_layers = [
-        'GRO', 'TC Ingress',
+        'GRO', 'TC Ingress', 'IP Receive',
         'Netfilter PREROUTING', 'Netfilter INPUT',
-        'Conntrack', 'NAT PREROUTING', 'Routing Decision',
+        'Conntrack', 'Routing Decision',
         'Local Delivery', 'TCP/UDP', 'Socket'
     ]
 
     outbound_layers = [
         'Application', 'TCP/UDP Output', 'Netfilter OUTPUT',
-        'Routing Lookup', 'NAT POSTROUTING', 'Netfilter POSTROUTING',
+        'Routing Lookup', 'Netfilter POSTROUTING',
         'TC Egress', 'Driver TX'
     ]
 
