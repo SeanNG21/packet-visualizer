@@ -159,6 +159,9 @@ BPF_HASH(nat_pre_hooknum_map, u64, u32, 1024);
 // Conntrack tracking (tid -> skb_addr)
 BPF_HASH(ct_skb_map, u64, u64, 2048);
 
+// Conntrack hooknum tracking (tid -> hooknum) - NEW for all hooks
+BPF_HASH(ct_hook_map, u64, u32, 2048);
+
 // Routing tracking (tid -> skb_addr)
 BPF_HASH(route_skb_map, u64, u64, 2048);
 
@@ -898,112 +901,156 @@ int kprobe__nf_conntrack_in(struct pt_regs *ctx)
     u64 tid = bpf_get_current_pid_tgid();
     u64 skb_addr = (u64)skb;
 
-    // Store hooknum for return probe
-    nat_pre_hooknum_map.update(&tid, &hooknum);
-
-    // Only track NF_INET_PRE_ROUTING (0) for NAT PREROUTING layer
-    if (hooknum != NF_INET_PRE_ROUTING) {
-        return 0;
-    }
-
-    struct trace_event evt = {};
-    evt.timestamp = bpf_ktime_get_ns();
-    evt.cpu_id = bpf_get_smp_processor_id();
-    evt.pid = (u32)(tid >> 32);
-    evt.event_type = EVENT_TYPE_NAT_PRE_IN;
-    evt.hook = (u8)hooknum;
-    evt.pf = pf;
-    evt.func_ip = PT_REGS_IP(ctx);
-    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
-
-    // Extract packet info
-    int success = extract_packet_info_from_skb(skb, &evt);
-    if (!success || evt.protocol == 0) {
-        return 0;
-    }
-
-    // Filter backend/frontend traffic
-    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
-        evt.src_port == 5000 || evt.dst_port == 5000) {
-        return 0;
-    }
-
-    // Track layer
-    u8 layer = LAYER_NAT_PREROUTING;
-    last_layer_map.update(&skb_addr, &layer);
-
-    // Store skb_addr for return probe
+    // Store hooknum and skb_addr for verdict tracking (ALL hooks, not just PREROUTING)
+    ct_hook_map.update(&tid, &hooknum);
     ct_skb_map.update(&tid, &skb_addr);
 
-    read_comm_safe(evt.comm, sizeof(evt.comm));
-    events.perf_submit(ctx, &evt, sizeof(evt));
+    // --------------------------
+    // Conntrack layer chung (07_Conntrack) - FOR ALL HOOKS
+    // --------------------------
+    struct trace_event evt_ct = {};
+    evt_ct.timestamp = bpf_ktime_get_ns();
+    evt_ct.cpu_id = bpf_get_smp_processor_id();
+    evt_ct.pid = (u32)(tid >> 32);
+    evt_ct.event_type = EVENT_TYPE_CT_IN;
+    evt_ct.skb_addr = skb_addr;
+    evt_ct.hook = (u8)hooknum;
+    evt_ct.pf = pf;
+    evt_ct.func_ip = PT_REGS_IP(ctx);
+    evt_ct.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt_ct);
+    if (success && evt_ct.protocol != 0) {
+        // Track layer: NAT_PREROUTING for hook 0, otherwise CONNTRACK
+        u8 layer = (hooknum == NF_INET_PRE_ROUTING)
+                     ? LAYER_NAT_PREROUTING
+                     : LAYER_CONNTRACK;
+        last_layer_map.update(&skb_addr, &layer);
+
+        // Filter backend/frontend traffic
+        if (!(evt_ct.src_port == 3000 || evt_ct.dst_port == 3000 ||
+              evt_ct.src_port == 5000 || evt_ct.dst_port == 5000)) {
+            read_comm_safe(evt_ct.comm, sizeof(evt_ct.comm));
+            events.perf_submit(ctx, &evt_ct, sizeof(evt_ct));
+        }
+    }
+
+    // --------------------------
+    // NAT_PRE: Emit thêm NAT_PRE_IN chỉ cho PREROUTING
+    // --------------------------
+    if (hooknum == NF_INET_PRE_ROUTING && evt_ct.protocol != 0) {
+        struct trace_event evt_nat = {};
+        evt_nat.timestamp = evt_ct.timestamp;
+        evt_nat.cpu_id = evt_ct.cpu_id;
+        evt_nat.pid = evt_ct.pid;
+        evt_nat.event_type = EVENT_TYPE_NAT_PRE_IN;
+        evt_nat.skb_addr = skb_addr;
+        evt_nat.hook = (u8)hooknum;
+        evt_nat.pf = pf;
+        evt_nat.func_ip = PT_REGS_IP(ctx);
+        evt_nat.verdict = 255;
+
+        // Copy packet info from CT event
+        evt_nat.protocol = evt_ct.protocol;
+        evt_nat.src_ip = evt_ct.src_ip;
+        evt_nat.dst_ip = evt_ct.dst_ip;
+        evt_nat.src_port = evt_ct.src_port;
+        evt_nat.dst_port = evt_ct.dst_port;
+        evt_nat.length = evt_ct.length;
+
+        if (!(evt_nat.src_port == 3000 || evt_nat.dst_port == 3000 ||
+              evt_nat.src_port == 5000 || evt_nat.dst_port == 5000)) {
+            read_comm_safe(evt_nat.comm, sizeof(evt_nat.comm));
+            events.perf_submit(ctx, &evt_nat, sizeof(evt_nat));
+        }
+    }
 
     return 0;
 }
 
 // Hook: kretprobe__nf_conntrack_in
-// Goal: Track verdict (accept/drop) at PREROUTING
+// Goal: Track verdict (accept/drop) for ALL hooks
 int kretprobe__nf_conntrack_in(struct pt_regs *ctx)
 {
     u64 tid = bpf_get_current_pid_tgid();
     u64 rax = PT_REGS_RC(ctx);
     u32 retval = (u32)rax;
 
-    u32 *hooknum_ptr = nat_pre_hooknum_map.lookup(&tid);
-    if (!hooknum_ptr) {
-        return 0;
-    }
+    u32 *hooknum_ptr = ct_hook_map.lookup(&tid);
+    u64 *skb_addr_ptr = ct_skb_map.lookup(&tid);
 
-    u32 hooknum = *hooknum_ptr;
-    nat_pre_hooknum_map.delete(&tid);
-
-    // Only emit verdict for PREROUTING
-    if (hooknum != NF_INET_PRE_ROUTING) {
+    if (!hooknum_ptr || !skb_addr_ptr) {
+        ct_hook_map.delete(&tid);
         ct_skb_map.delete(&tid);
         return 0;
     }
 
-    u64 *skb_addr_ptr = ct_skb_map.lookup(&tid);
-    if (!skb_addr_ptr) {
-        return 0;
-    }
-
+    u32 hooknum = *hooknum_ptr;
     u64 skb_addr = *skb_addr_ptr;
+
+    ct_hook_map.delete(&tid);
     ct_skb_map.delete(&tid);
 
-    struct trace_event evt = {};
-    evt.timestamp = bpf_ktime_get_ns();
-    evt.cpu_id = bpf_get_smp_processor_id();
-    evt.pid = (u32)(tid >> 32);
-    evt.event_type = EVENT_TYPE_NAT_PRE_VERDICT;
-    evt.skb_addr = skb_addr;
-    evt.hook = (u8)hooknum;
-    evt.verdict_raw = (s32)retval;
-    evt.verdict = (retval == NF_ACCEPT) ? NF_ACCEPT : NF_DROP;
-    evt.func_ip = PT_REGS_IP(ctx);
+    // --------------------------
+    // Conntrack verdict chung (CT_VERDICT) - FOR ALL HOOKS
+    // --------------------------
+    struct trace_event evt_ct = {};
+    evt_ct.timestamp = bpf_ktime_get_ns();
+    evt_ct.cpu_id = bpf_get_smp_processor_id();
+    evt_ct.pid = (u32)(tid >> 32);
+    evt_ct.event_type = EVENT_TYPE_CT_VERDICT;
+    evt_ct.skb_addr = skb_addr;
+    evt_ct.hook = (u8)hooknum;
+    evt_ct.verdict_raw = (s32)retval;
+    evt_ct.func_ip = PT_REGS_IP(ctx);
+
+    // Map verdict: NF_ACCEPT (1) or NF_DROP (0)
+    if (retval == NF_ACCEPT)
+        evt_ct.verdict = NF_ACCEPT;
+    else if (retval == NF_DROP)
+        evt_ct.verdict = NF_DROP;
+    else
+        evt_ct.verdict = retval & 0xFF;
 
     // Enrich from cache
-    enrich_from_packet_cache(&evt);
+    enrich_from_packet_cache(&evt_ct);
 
     // Skip if enrichment failed
-    if (evt.protocol == 0 && evt.src_ip == 0 && evt.dst_ip == 0) {
+    if (evt_ct.protocol == 0 && evt_ct.src_ip == 0 && evt_ct.dst_ip == 0) {
         return 0;
     }
 
-    read_comm_safe(evt.comm, sizeof(evt.comm));
-    events.perf_submit(ctx, &evt, sizeof(evt));
+    read_comm_safe(evt_ct.comm, sizeof(evt_ct.comm));
+    events.perf_submit(ctx, &evt_ct, sizeof(evt_ct));
+
+    // --------------------------
+    // NAT_PRE verdict riêng (NAT_PRE_VERDICT) - CHỈ PREROUTING
+    // --------------------------
+    if (hooknum == NF_INET_PRE_ROUTING) {
+        struct trace_event evt_nat = evt_ct;  // Copy từ CT event
+        evt_nat.event_type = EVENT_TYPE_NAT_PRE_VERDICT;
+        // verdict đã được map ở trên, giữ nguyên
+        events.perf_submit(ctx, &evt_nat, sizeof(evt_nat));
+    }
 
     return 0;
 }
 
 //=============================================================================
 // CONNTRACK LAYER TRACING (07_Conntrack)
-// Note: Already handled by kprobe/kretprobe__nf_conntrack_in above
-// This section adds a separate counter for all conntrack (not just PREROUTING)
+// FULLY IMPLEMENTED in kprobe/kretprobe__nf_conntrack_in above
 //=============================================================================
 
-// Conntrack events for all hooks are already emitted by nf_conntrack_in
-// The hooknum check differentiates NAT_PREROUTING from general Conntrack
+// Conntrack events (EVENT_TYPE_CT_IN / EVENT_TYPE_CT_VERDICT) are now emitted
+// for ALL hooks (PREROUTING, INPUT, FORWARD, OUTPUT, POSTROUTING).
+//
+// NAT_PREROUTING events (EVENT_TYPE_NAT_PRE_IN / EVENT_TYPE_NAT_PRE_VERDICT)
+// are emitted ONLY for hooknum == NF_INET_PRE_ROUTING (0).
+//
+// Layer tracking:
+// - hooknum == PREROUTING → last_layer_map = LAYER_NAT_PREROUTING (6)
+// - other hooks → last_layer_map = LAYER_CONNTRACK (7)
 
 //=============================================================================
 // ROUTING DECISION LAYER TRACING (08_Routing_Decision)
