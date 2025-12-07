@@ -777,7 +777,18 @@ class RealtimeStats:
                 self.skb_state[skb_addr]['has_rule_eval'] = True
             return
 
-        # Case 2: các event khác -> chỉ đếm ACCEPT
+        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, NAT_PRE_VERDICT, etc.)
+        # Đếm BOTH accept AND drop verdicts
+        if event_type in [EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT,
+                          EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
+                          EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
+            key = (skb_addr, verdict_name)
+            if key not in self.seen_verdicts:
+                self.seen_verdicts.add(key)
+                self.packet_verdicts[verdict_name] += 1
+            return
+
+        # Case 3: các event khác -> chỉ đếm ACCEPT
         if verdict_name == 'ACCEPT':
             key = (skb_addr, 'ACCEPT')
             if key not in self.seen_verdicts:
@@ -964,9 +975,14 @@ class RealtimeStats:
                 first_ts = self.skb_tracking[event.skb_addr]['first_ts']
                 latency_us = (event.timestamp - first_ts) * 1_000_000
 
-            # Chỉ pass verdict xuống NodeStats nếu là rule-level (EVENT_TYPE_NFT_RULE) để tránh double-count
+            # Pass verdict xuống NodeStats cho rule-level NFT và layer-specific verdict events
             verdict_to_count = None
             if event.event_type == EVENT_TYPE_NFT_RULE:
+                verdict_to_count = event.verdict_name
+            elif event.event_type in [EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT,
+                                       EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
+                                       EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
+                # For layer-specific verdict events, also pass verdict to NodeStats
                 verdict_to_count = event.verdict_name
 
             node.add_event(
@@ -2001,7 +2017,18 @@ class SessionStatsTracker:
                 self.skb_state[skb_addr]['has_rule_eval'] = True
             return
 
-        # Case 2: các event khác -> chỉ đếm ACCEPT
+        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, NAT_PRE_VERDICT, etc.)
+        # Đếm BOTH accept AND drop verdicts
+        if event_type in [EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT,
+                          EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
+                          EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
+            key = (skb_addr, verdict_name)
+            if key not in self.seen_verdicts:
+                self.seen_verdicts.add(key)
+                self.packet_verdicts[verdict_name] += 1
+            return
+
+        # Case 3: các event khác -> chỉ đếm ACCEPT
         if verdict_name == 'ACCEPT':
             key = (skb_addr, 'ACCEPT')
             if key not in self.seen_verdicts:
