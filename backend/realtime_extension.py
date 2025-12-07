@@ -232,6 +232,29 @@ FUNCTION_TO_LAYER = {
     'dev_hard_start_xmit': 'Driver TX',
 }
 
+# Event type to layer mapping (for verdict events and layer-specific events)
+EVENT_TYPE_TO_LAYER = {
+    10: 'GRO',              # GRO_IN
+    11: 'TC Ingress',       # TC_IN
+    12: 'TC Ingress',       # TC_VERDICT
+    13: 'NAT PREROUTING',   # NAT_PRE_IN
+    14: 'NAT PREROUTING',   # NAT_PRE_VERDICT
+    15: 'Conntrack',        # CT_IN
+    16: 'Conntrack',        # CT_VERDICT
+    17: 'Routing Decision', # ROUTE_IN
+    18: 'Routing Decision', # ROUTE_VERDICT
+    19: 'TCP/UDP',          # TCP_IN
+    20: 'TCP/UDP',          # TCP_DROP
+    21: 'TCP/UDP',          # UDP_IN
+    22: 'TCP/UDP',          # UDP_DROP
+    23: 'Socket',           # SOCK_TCP_IN
+    24: 'Socket',           # SOCK_UDP_IN
+    25: 'Socket',           # SOCK_DROP
+    1: 'Netfilter',         # NFT_CHAIN
+    2: 'Netfilter',         # NFT_RULE
+    3: 'Netfilter',         # NF_VERDICT
+}
+
 def refine_layer_by_hook(func_name: str, base_layer: str, hook: int) -> str:
     """
     Refine generic layer name based on netfilter hook value.
@@ -1474,8 +1497,9 @@ class RealtimeTracer:
                         keys_to_remove = list(self.func_name_cache.keys())[:200]
                         for key in keys_to_remove:
                             del self.func_name_cache[key]
-            
-            layer = get_layer_from_function(func_name)
+
+            # Get layer from event type first (for verdict events), fallback to function
+            layer = EVENT_TYPE_TO_LAYER.get(event.event_type, get_layer_from_function(func_name))
 
             # Map trace_type from BPF (if available)
             # 0=none, 1=rule_eval, 2=chain_exit, 3=hook_exit
