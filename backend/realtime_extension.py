@@ -148,16 +148,6 @@ PROTO_MAP = {
 # Function → Pipeline Layer mapping (aligned with full trace mode)
 FUNCTION_TO_LAYER = {
     # === INBOUND PIPELINE ===
-    # NIC Layer
-    'napi_gro_receive': 'NIC',
-    'netif_receive_skb': 'NIC',
-    'netif_receive_skb_list_internal': 'NIC',
-
-    # Driver (NAPI)
-    'napi_poll': 'Driver (NAPI)',
-    'net_rx_action': 'Driver (NAPI)',
-    'process_backlog': 'Driver (NAPI)',
-
     # GRO
     'gro_normal_list': 'GRO',
     'dev_gro_receive': 'GRO',  # NEW: Optimized GRO tracing
@@ -292,14 +282,14 @@ def detect_packet_direction_new(func_name: str, layer: str, hook: int) -> str:
 
     # Layer-based detection
     inbound_layers = [
-        'NIC', 'Driver (NAPI)', 'GRO', 'TC Ingress',
+        'GRO', 'TC Ingress',
         'Netfilter PREROUTING', 'Netfilter INPUT', 'Netfilter FORWARD',
         'Conntrack', 'NAT PREROUTING', 'Routing Decision',
         'Local Delivery', 'Socket'
     ]
     outbound_layers = [
         'Application', 'TCP/UDP Output', 'Netfilter OUTPUT',
-        'Routing Lookup', 'NAT', 'TC Egress', 'Driver TX', 'NIC'
+        'Routing Lookup', 'NAT', 'TC Egress', 'Driver TX'
     ]
 
     if layer in inbound_layers:
@@ -696,7 +686,7 @@ class RealtimeStats:
         self.pipeline_order = ['Inbound', 'Outbound', 'Local Delivery', 'Forward']
         self.pipelines: Dict[str, PipelineStats] = {
             'Inbound': PipelineStats(active_nodes={
-                'NIC', 'Driver (NAPI)', 'GRO', 'TC Ingress',
+                'GRO', 'TC Ingress',
                 'Netfilter PREROUTING', 'Conntrack', 'NAT PREROUTING', 'Routing Decision'
             }),
             'Outbound': PipelineStats(active_nodes={
@@ -837,8 +827,6 @@ class RealtimeStats:
 
         # Fallback: Old layer name mappings
         layer_map = {
-            'Ingress': 'NIC',
-            'L2': 'Driver (NAPI)',
             'IP': 'Routing Decision',
             'Firewall': 'Netfilter',
             'Socket': 'TCP/UDP',
@@ -851,9 +839,7 @@ class RealtimeStats:
         # Fallback: Function-based heuristics
         if function:
             func_lower = function.lower()
-            if 'napi' in func_lower:
-                return 'Driver (NAPI)'
-            elif 'gro' in func_lower:
+            if 'gro' in func_lower:
                 return 'GRO'
             elif 'tc' in func_lower:
                 return 'TC Ingress' if 'ingress' in func_lower else 'TC Egress'
@@ -1204,7 +1190,7 @@ class RealtimeStats:
             # Reset pipelines
             self.pipelines = {
                 'Inbound': PipelineStats(active_nodes={
-                    'NIC', 'Driver (NAPI)', 'GRO', 'TC Ingress',
+                    'GRO', 'TC Ingress',
                     'Netfilter PREROUTING', 'Conntrack', 'NAT PREROUTING', 'Routing Decision'
                 }),
                 'Outbound': PipelineStats(active_nodes={
@@ -1930,7 +1916,7 @@ class SessionStatsTracker:
         self.pipeline_order = ['Inbound', 'Outbound', 'Local Delivery', 'Forward']
         self.pipelines: Dict[str, PipelineStats] = {
             'Inbound': PipelineStats(active_nodes={
-                'NIC', 'Driver (NAPI)', 'GRO', 'TC Ingress',
+                'GRO', 'TC Ingress',
                 'Netfilter PREROUTING', 'Conntrack', 'NAT PREROUTING', 'Routing Decision'
             }),
             'Outbound': PipelineStats(active_nodes={
@@ -2334,8 +2320,6 @@ class SessionStatsTracker:
 
         # Fallback: Old layer name mappings
         layer_map = {
-            'Ingress': 'NIC',
-            'L2': 'Driver (NAPI)',
             'IP': 'Routing Decision',
             'Firewall': 'Netfilter',
             'Socket': 'TCP/UDP',
@@ -2348,9 +2332,7 @@ class SessionStatsTracker:
         # Function-based heuristics
         if function:
             func_lower = function.lower()
-            if 'napi' in func_lower:
-                return 'Driver (NAPI)'
-            elif 'gro' in func_lower:
+            if 'gro' in func_lower:
                 return 'GRO'
             elif 'tc' in func_lower:
                 return 'TC Ingress' if 'ingress' in func_lower else 'TC Egress'
