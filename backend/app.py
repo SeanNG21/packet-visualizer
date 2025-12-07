@@ -24,6 +24,31 @@ from auth import init_default_user, authenticate_user, create_tokens, token_requ
 from metrics_api import register_metrics_api
 from realtime_timeseries_api import register_realtime_metrics_api
 
+# ============================================
+# UNIFIED PIPELINE MODEL - Single Source of Truth
+# ============================================
+from pipeline_model import (
+    # Constants
+    HOOK_MAP, VERDICT_MAP, ERROR_MAP, PROTO_MAP,
+    # Event types
+    EVENT_TYPE_FUNCTION_CALL, EVENT_TYPE_NFT_CHAIN, EVENT_TYPE_NFT_RULE,
+    EVENT_TYPE_NF_VERDICT, EVENT_TYPE_GRO_IN, EVENT_TYPE_TC_IN,
+    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_IN, EVENT_TYPE_NAT_PRE_VERDICT,
+    EVENT_TYPE_CT_IN, EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_IN,
+    EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_IN, EVENT_TYPE_TCP_DROP,
+    EVENT_TYPE_UDP_IN, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_TCP_IN,
+    EVENT_TYPE_SOCK_UDP_IN, EVENT_TYPE_SOCK_DROP,
+    # Mappings
+    FUNCTION_TO_LAYER, EVENT_TYPE_TO_LAYER, PIPELINE_TOPOLOGY,
+    # Functions
+    refine_layer_by_hook, detect_packet_direction,
+    get_layer_from_function, get_layer_from_event_type,
+    # Classes
+    NodeStats, PipelineStats, BasePipelineEngine,
+    # Filters
+    EXCLUDED_PORTS as UNIFIED_EXCLUDED_PORTS, should_filter_event
+)
+
 try:
     from bcc import BPF
     BCC_AVAILABLE = True
@@ -93,8 +118,7 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # EVENT_TYPE_TO_LAYER imported from pipeline_model
 
-# FUNCTION_TO_LAYER imported from pipeline_model (as UNIFIED_FUNCTION_TO_LAYER)
-FUNCTION_TO_LAYER = UNIFIED_FUNCTION_TO_LAYER
+# FUNCTION_TO_LAYER imported from pipeline_model
 
 FIXED_TRACE_FUNCTIONS = list(FUNCTION_TO_LAYER.keys())
 
