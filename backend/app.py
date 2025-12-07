@@ -49,6 +49,13 @@ from pipeline_model import (
     EXCLUDED_PORTS as UNIFIED_EXCLUDED_PORTS, should_filter_event
 )
 
+# ============================================
+# UNIFIED SESSION ENGINE - New Full Session Trace
+# ============================================
+from unified_event import UnifiedEvent, create_event_from_bpf
+from session_engine import SessionEngine, create_session_engine
+from offline_replay import OfflineReplayEngine, replay_session_from_log
+
 try:
     from bcc import BPF
     BCC_AVAILABLE = True
@@ -869,6 +876,17 @@ class TraceSession:
             'Outbound': defaultdict(int)
         }
 
+        # NEW: Unified session engine for full mode
+        self.session_engine: Optional[SessionEngine] = None
+        if mode == "full":
+            log_file_path = os.path.join(OUTPUT_DIR, f"{session_id}_events.jsonl")
+            self.session_engine = create_session_engine(
+                session_id=session_id,
+                mode=mode,
+                enable_logging=True,
+                log_file_path=log_file_path
+            )
+            print(f"[✓] Session engine created with event logging: {log_file_path}")
 
         self.trace_timeout_ns = 1 * 1_000_000_000
 
