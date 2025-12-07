@@ -300,6 +300,8 @@ class UniversalEvent:
     dst_port: int
     length: int
     comm: str
+    verdict: int = 255  # NEW: Layer verdict (255 = no verdict)
+    error_code: int = 0  # NEW: Error code from layer
 
 @dataclass
 class PacketTrace:
@@ -421,9 +423,11 @@ class PacketTrace:
         if self.direction is None:
             self.direction = direction
 
+        # RELAXED DEDUP: Only deduplicate if same event within 100 microseconds (100000ns)
+        # This allows multiple events from different parts of same layer
         dedup_key = (func_name, layer)
         last_ts = self._func_last_seen.get(dedup_key, 0)
-        if event.timestamp - last_ts < 1000:
+        if event.timestamp - last_ts < 100000:  # 100us instead of 1us
             return
         self._func_last_seen[dedup_key] = event.timestamp
 
@@ -440,6 +444,17 @@ class PacketTrace:
             'cpu_id': event.cpu_id,
             'comm': event.comm
         }
+
+        # NEW: Add layer verdict if present (distinguish from NFT verdict)
+        if event.verdict != 255:
+            verdict_str = self._verdict_str(event.verdict)
+            event_dict['layer_verdict'] = verdict_str
+            event_dict['layer_verdict_code'] = event.verdict
+
+        # NEW: Add error if present
+        if event.error_code > 0:
+            event_dict['error_code'] = event.error_code
+
         self.events.append(event_dict)
         self.last_seen = event.timestamp
 
@@ -484,14 +499,14 @@ class PacketTrace:
 
     def _build_realtime_stats(self) -> Dict:
         """
-        Build realtime-like pipeline statistics from pipeline_stages.
-        Returns a structure similar to realtime's pipeline stats.
+        Build realtime-like pipeline statistics from pipeline_stages and events.
+        Returns a structure similar to realtime's pipeline stats with drop tracking.
         """
         # Group pipeline stages by direction
         stats_by_direction = {
-            'Inbound': defaultdict(int),
-            'Outbound': defaultdict(int),
-            'Forward': defaultdict(int)
+            'Inbound': defaultdict(lambda: {'count': 0, 'drops': 0}),
+            'Outbound': defaultdict(lambda: {'count': 0, 'drops': 0}),
+            'Forward': defaultdict(lambda: {'count': 0, 'drops': 0})
         }
 
         # Build edges (transitions between layers)
@@ -509,7 +524,7 @@ class PacketTrace:
             direction = stage['direction']
 
             # Count packets per layer per direction
-            stats_by_direction[direction][layer] += 1
+            stats_by_direction[direction][layer]['count'] += 1
 
             # Track edges (layer transitions)
             if prev_layer and prev_direction == direction:
@@ -519,16 +534,24 @@ class PacketTrace:
             prev_layer = layer
             prev_direction = direction
 
+        # Count drops from events with layer_verdict = DROP
+        for event in self.events:
+            if event.get('layer_verdict') == 'DROP':
+                layer = event.get('layer', 'Unknown')
+                direction = event.get('direction', 'Inbound')
+                stats_by_direction[direction][layer]['drops'] += 1
+
         # Format output similar to realtime pipeline stats
         pipelines = {}
         for direction in ['Inbound', 'Outbound', 'Forward']:
             if stats_by_direction[direction]:
                 nodes = []
-                for layer, count in stats_by_direction[direction].items():
+                for layer, stats in stats_by_direction[direction].items():
                     nodes.append({
                         'name': layer,
-                        'count': count,
-                        'packets_in': count
+                        'count': stats['count'],
+                        'packets_in': stats['count'],
+                        'drops': stats['drops']
                     })
 
                 edges = []
@@ -591,7 +614,7 @@ class PacketTrace:
                 trace_type = event.get('trace_type')
                 if trace_type == 'function_call':
                     total_function_calls += 1
-                    simplified_events.append({
+                    simple_event = {
                         'timestamp': event['timestamp'],
                         'function': event['function'],
                         'layer': event['layer'],
@@ -599,7 +622,14 @@ class PacketTrace:
                         'direction': event.get('direction', 'Unknown'),  # NEW: Include direction
                         'cpu_id': event['cpu_id'],
                         'comm': event['comm']
-                    })
+                    }
+                    # NEW: Include layer verdict if present (distinguish from NFT verdict)
+                    if 'layer_verdict' in event:
+                        simple_event['layer_verdict'] = event['layer_verdict']
+                        simple_event['layer_verdict_code'] = event['layer_verdict_code']
+                    if 'error_code' in event:
+                        simple_event['error_code'] = event['error_code']
+                    simplified_events.append(simple_event)
                 elif trace_type in ['chain_exit', 'rule_eval', 'hook_exit']:
                     # FIX: Filter out nested chain_exit (depth > 0) to clean up JSON output
                     # Only keep: main chain_exit (depth=0), all rule_eval, and hook_exit
@@ -1221,7 +1251,9 @@ class TraceSession:
                     skb_addr=event.skb_addr, func_name=func_name,
                     protocol=event.protocol, src_ip=event.src_ip, dst_ip=event.dst_ip,
                     src_port=event.src_port, dst_port=event.dst_port,
-                    length=event.length, comm=event.comm.decode('utf-8', errors='ignore')
+                    length=event.length, comm=event.comm.decode('utf-8', errors='ignore'),
+                    verdict=event.verdict if hasattr(event, 'verdict') else 255,
+                    error_code=event.error_code if hasattr(event, 'error_code') else 0
                 )
                 hook_value = event.hook if hasattr(event, 'hook') else 255
                 trace.add_universal_event(universal_event, hook=hook_value)
@@ -1284,7 +1316,9 @@ class TraceSession:
                     skb_addr=event.skb_addr, func_name=func_name,
                     protocol=event.protocol, src_ip=event.src_ip, dst_ip=event.dst_ip,
                     src_port=event.src_port, dst_port=event.dst_port,
-                    length=event.length, comm=event.comm.decode('utf-8', errors='ignore')
+                    length=event.length, comm=event.comm.decode('utf-8', errors='ignore'),
+                    verdict=event.verdict if hasattr(event, 'verdict') else 255,
+                    error_code=event.error_code if hasattr(event, 'error_code') else 0
                 )
                 hook_value = event.hook if hasattr(event, 'hook') else 255
                 trace.add_universal_event(universal_event, hook=hook_value)
