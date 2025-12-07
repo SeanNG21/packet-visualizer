@@ -1502,7 +1502,7 @@ class TraceSession:
 
                 # NEW: Count layer verdicts (separate from NFT verdicts)
                 if is_verdict_event and event.verdict != 255:
-                    verdict_name = self._verdict_str(event.verdict)
+                    verdict_name = PacketTrace._verdict_str(event.verdict)
                     self.layer_verdicts[verdict_name] += 1
 
                     # Count drops per layer
@@ -1558,7 +1558,7 @@ class TraceSession:
 
                 # NEW: Count NFT verdicts (only for chain_exit events = trace_type 0)
                 if event.event_type == 1 and event.verdict != 255:  # chain_exit (event_type = 1)
-                    verdict_name = self._verdict_str(event.verdict)
+                    verdict_name = PacketTrace._verdict_str(event.verdict)
                     self.nft_verdicts[verdict_name] += 1
 
                 if REALTIME_AVAILABLE and realtime:
