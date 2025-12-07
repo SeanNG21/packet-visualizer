@@ -837,7 +837,7 @@ int kprobe__tcf_classify(struct pt_regs *ctx)
 }
 
 // Hook: kretprobe__tcf_classify
-// Goal: Track TC verdict (drop/pass)
+// Goal: Track TC verdict (drop/pass) for ALL packets
 int kretprobe__tcf_classify(struct pt_regs *ctx)
 {
     u64 tid = bpf_get_current_pid_tgid();
@@ -852,11 +852,8 @@ int kretprobe__tcf_classify(struct pt_regs *ctx)
     u64 skb_addr = *skb_addr_ptr;
     tc_skb_map.delete(&tid);
 
-    // Only emit event on drop (TC_ACT_SHOT = 2)
-    if (retval != TC_ACT_SHOT) {
-        return 0;
-    }
-
+    // IMPORTANT: Emit verdict event for ALL packets (both accept and drop)
+    // This allows backend to count both accepts and drops
     struct trace_event evt = {};
     evt.timestamp = bpf_ktime_get_ns();
     evt.cpu_id = bpf_get_smp_processor_id();
@@ -864,11 +861,16 @@ int kretprobe__tcf_classify(struct pt_regs *ctx)
     evt.event_type = EVENT_TYPE_TC_VERDICT;
     evt.skb_addr = skb_addr;
     evt.verdict_raw = retval;
-    evt.verdict = (retval == TC_ACT_SHOT) ? 0 : 1;  // 0=drop, 1=pass
+    evt.verdict = (retval == TC_ACT_SHOT) ? 0 : 1;  // 0=drop, 1=accept
     evt.func_ip = PT_REGS_IP(ctx);
 
     // Enrich from cache
     enrich_from_packet_cache(&evt);
+
+    // Skip if enrichment failed
+    if (evt.protocol == 0 && evt.src_ip == 0 && evt.dst_ip == 0) {
+        return 0;
+    }
 
     read_comm_safe(evt.comm, sizeof(evt.comm));
     events.perf_submit(ctx, &evt, sizeof(evt));
@@ -983,6 +985,11 @@ int kretprobe__nf_conntrack_in(struct pt_regs *ctx)
     // Enrich from cache
     enrich_from_packet_cache(&evt);
 
+    // Skip if enrichment failed
+    if (evt.protocol == 0 && evt.src_ip == 0 && evt.dst_ip == 0) {
+        return 0;
+    }
+
     read_comm_safe(evt.comm, sizeof(evt.comm));
     events.perf_submit(ctx, &evt, sizeof(evt));
 
@@ -1049,7 +1056,7 @@ int kprobe__ip_route_input_noref(struct pt_regs *ctx)
 }
 
 // Hook: kretprobe__ip_route_input_noref
-// Goal: Track routing verdict (ok/drop)
+// Goal: Track routing verdict (ok/drop) for ALL packets
 int kretprobe__ip_route_input_noref(struct pt_regs *ctx)
 {
     u64 tid = bpf_get_current_pid_tgid();
@@ -1064,11 +1071,8 @@ int kretprobe__ip_route_input_noref(struct pt_regs *ctx)
     u64 skb_addr = *skb_addr_ptr;
     route_skb_map.delete(&tid);
 
-    // Only emit event on error (retval != 0)
-    if (retval == 0) {
-        return 0;
-    }
-
+    // IMPORTANT: Emit verdict event for ALL packets (both success and error)
+    // This allows backend to count both accepts and drops
     struct trace_event evt = {};
     evt.timestamp = bpf_ktime_get_ns();
     evt.cpu_id = bpf_get_smp_processor_id();
@@ -1076,11 +1080,16 @@ int kretprobe__ip_route_input_noref(struct pt_regs *ctx)
     evt.event_type = EVENT_TYPE_ROUTE_VERDICT;
     evt.skb_addr = skb_addr;
     evt.verdict_raw = retval;
-    evt.verdict = (retval == 0) ? 1 : 0;  // 0=error/drop, 1=ok
+    evt.verdict = (retval == 0) ? 1 : 0;  // 0=error/drop, 1=accept
     evt.func_ip = PT_REGS_IP(ctx);
 
     // Enrich from cache
     enrich_from_packet_cache(&evt);
+
+    // Skip if enrichment failed
+    if (evt.protocol == 0 && evt.src_ip == 0 && evt.dst_ip == 0) {
+        return 0;
+    }
 
     read_comm_safe(evt.comm, sizeof(evt.comm));
     events.perf_submit(ctx, &evt, sizeof(evt));
