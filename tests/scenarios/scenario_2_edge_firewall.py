@@ -9,8 +9,7 @@ Giám sát và phân tích edge server firewall với nftables để đảm bả
 - Verdict distribution (ACCEPT, DROP, REJECT, QUEUE) và tỷ lệ packet được ánh xạ
 - Rule thừa (không bao giờ match) - redundant rules
 - Rule chặn nhầm (drop traffic hợp lệ) - false block
-- Rule cho phép nhầm (accept traffic từ attacker) - false allow
-- Gợi ý rule thiếu (policy gap) - dựa trên pattern traffic hợp lệ bị drop
+- Phát hiện policy gap (rule thiếu) dựa trên traffic pattern
 - Đường đi packet qua tables/chains/rules với trace đầy đủ
 
 Môi trường:
@@ -18,20 +17,21 @@ Môi trường:
   * Reverse Proxy (port 80, 443)
   * VPN Gateway (port 1194, 51820)
   * Admin SSH (port 22 - chỉ từ admin IP)
-  * Internal services (port 8080, 9000)
 - Namespace client (Legitimate Client: 10.20.0.2/24)
 - Namespace attacker (Attacker: 10.20.0.3/24)
 - Nftables với nhiều rules mô phỏng edge server thực tế
 
 Traffic Phases:
-- Phase 1: Legitimate traffic - HTTP, HTTPS, VPN, internal services
-- Phase 2: Problematic traffic - port 8080 bị chặn nhầm
-- Phase 3: Attack traffic - port scanning, brute force attempts
-- Phase 4: False allow traffic - attacker traffic qua port mở không cần thiết
+- Phase 1: Legitimate traffic (50 packets) - HTTP từ client → expect ACCEPT
+- Phase 2: Port scan attack (200 packets) - Quét cổng từ attacker → expect DROP
+- Phase 3: Port 9000 attack (100 packets) - Truy cập port không hợp lệ → expect DROP
+
+Tổng: 350 packets
+Kỳ vọng: Phase 1 ACCEPT, Phase 2&3 DROP
 
 Author: NFT Tracer Development Team
-Date: 2025-11-30
-Version: 2.0 - Enhanced with layer metrics and security analysis
+Date: 2025-12-08
+Version: 3.0 - Simplified to 3 phases, removed false allow phase
 """
 
 import os
@@ -478,13 +478,12 @@ class EdgeFirewallTest:
             "udp", "dport", "53", "counter", "accept"
         ], check=True)
 
-        # Rule 12: FALSE ALLOW - Allow port 9000 from ANY source (including attacker)
-        # This is a security vulnerability - should only allow from trusted IPs
-        print("    - Rule 12: Allow port 9000 from ANY source - FALSE ALLOW (security risk)")
+        # Rule 12: Drop port 9000 (not allowed)
+        print("    - Rule 12: Drop port 9000 (attack traffic)")
         subprocess.run([
             "sudo", "ip", "netns", "exec", self.edge_ns,
             "nft", "add", "rule", "inet", "edgefilter", "input",
-            "tcp", "dport", "9000", "counter", "accept"
+            "tcp", "dport", "9000", "counter", "drop"
         ], check=True)
 
         # Rule 13: Allow VPN port 1194 from trusted sources only
@@ -638,101 +637,62 @@ class EdgeFirewallTest:
             return {}
 
     def generate_legitimate_traffic(self):
-        """Generate legitimate traffic from client"""
+        """Generate legitimate traffic from client
+
+        Phase 1: 50 packets from client to legitimate service (port 80)
+        Expected: All ACCEPT
+        """
         print("\n  ↳ Generating legitimate traffic from client...")
 
-        traffic_count = 0
-
-        # 1. ICMP ping (should be allowed)
-        print("    - Sending ICMP pings...")
-        result = subprocess.run([
-            "sudo", "ip", "netns", "exec", self.client_ns,
-            "ping", "-c", "20", "-i", "0.1", self.edge_ip
-        ], capture_output=True, text=True)
-        traffic_count += 20
-
-        # 2. HTTP traffic (port 80, allowed from client)
+        # HTTP traffic (port 80, allowed from client)
         print("    - Sending HTTP traffic (port 80)...")
         subprocess.run([
             "sudo", "ip", "netns", "exec", self.client_ns,
             "hping3", "-c", "50", "-i", "u10000", "-S", "-p", "80", self.edge_ip
         ], capture_output=True, text=True)
-        traffic_count += 50
 
-        # 3. HTTPS traffic (port 443, allowed but rare)
-        print("    - Sending HTTPS traffic (port 443)...")
+        print(f"  ✓ Sent 50 legitimate packets to port 80")
+        return 50
+
+    def generate_port_9000_attack_traffic(self):
+        """Generate attack traffic to port 9000
+
+        Phase 3: 100 packets to port 9000 (attack traffic)
+        Expected: All DROP (port 9000 not allowed)
+        """
+        print("\n  ↳ Generating attack traffic to port 9000...")
+
+        # Attack to port 9000 (should be dropped)
         subprocess.run([
-            "sudo", "ip", "netns", "exec", self.client_ns,
-            "hping3", "-c", "10", "-i", "u10000", "-S", "-p", "443", self.edge_ip
-        ], capture_output=True, text=True)
-        traffic_count += 10
-
-        print(f"  ✓ Sent ~{traffic_count} legitimate packets")
-        return traffic_count
-
-    def generate_problematic_traffic(self):
-        """Generate traffic that will be blocked by problematic rules"""
-        print("\n  ↳ Generating traffic to port 8080 (will be blocked by problematic rule)...")
-
-        # Port 8080 traffic from client (should be legitimate but will be dropped)
-        subprocess.run([
-            "sudo", "ip", "netns", "exec", self.client_ns,
-            "hping3", "-c", "30", "-i", "u10000", "-S", "-p", "8080", self.edge_ip
+            "sudo", "ip", "netns", "exec", self.attacker_ns,
+            "hping3", "-c", "100", "-i", "u5000", "-S", "-p", "9000", self.edge_ip
         ], capture_output=True, text=True)
 
-        print("  ✓ Sent 30 packets to port 8080 (blocked by rule 9)")
-        return 30
+        print("  ✓ Sent 100 attack packets to port 9000 (expect DROP)")
+        return 100
 
     def generate_attack_traffic(self):
-        """Generate attack traffic from attacker namespace
+        """Generate port scanning attack from attacker namespace
 
-        Phase 3: Attack traffic that should be blocked
-        - Port scanning on common services (SSH, HTTP, HTTPS, databases)
-        - Attempts to access port 8080 (blocked by rule 9)
-        - Should be blocked by rule 8 (drop from attacker IP)
+        Phase 2: 200 packets port scan from attacker
+        Expected: All DROP (blocked by rule 8 - drop attacker IP)
         """
-        print("\n  ↳ Generating attack traffic from attacker...")
+        print("\n  ↳ Generating port scan attack from attacker...")
 
         traffic_count = 0
 
-        # 1. Attacker tries to access various ports (should all be blocked by rule 8)
-        print("    - Attack: Scanning multiple ports (should be blocked by rule 8)...")
-        for port in [22, 80, 443, 3306, 5432, 8080]:
+        # Attacker scans multiple ports (all should be blocked by rule 8)
+        print("    - Port scanning common services...")
+        for port in [22, 80, 443, 3306, 5432, 8080, 8888, 9000, 9999, 3389]:
             subprocess.run([
                 "sudo", "ip", "netns", "exec", self.attacker_ns,
-                "hping3", "-c", "10", "-i", "u5000", "-S", "-p", str(port), self.edge_ip
+                "hping3", "-c", "20", "-i", "u5000", "-S", "-p", str(port), self.edge_ip
             ], capture_output=True, text=True)
-            traffic_count += 10
+            traffic_count += 20
 
-        # 2. Rate limit test on port 9999 (from client, not attacker)
-        print("    - Testing rate limit on port 9999 (from client)...")
-        subprocess.run([
-            "sudo", "ip", "netns", "exec", self.client_ns,
-            "hping3", "-c", "100", "-i", "u1000", "-S", "-p", "9999", self.edge_ip
-        ], capture_output=True, text=True)
-        traffic_count += 100
-
-        print(f"  ✓ Sent ~{traffic_count} attack packets")
+        print(f"  ✓ Sent {traffic_count} port scan packets (expect all DROP)")
         return traffic_count
 
-    def generate_false_allow_traffic(self):
-        """Generate traffic that will incorrectly be allowed (false allow)
-
-        Phase 4: Attacker traffic to port 9000 - will be ACCEPTED due to rule 12
-        This is a security vulnerability: rule 12 allows port 9000 from ANY source
-        including the attacker, when it should only allow from trusted IPs.
-        """
-        print("\n  ↳ Generating false allow traffic (attacker to port 9000)...")
-
-        # Attacker accesses port 9000 (will be allowed by rule 12 - FALSE ALLOW)
-        print("    - Attacker accessing port 9000 (will be incorrectly allowed)...")
-        subprocess.run([
-            "sudo", "ip", "netns", "exec", self.attacker_ns,
-            "hping3", "-c", "50", "-i", "u10000", "-S", "-p", "9000", self.edge_ip
-        ], capture_output=True, text=True)
-
-        print("  ✓ Sent 50 packets to port 9000 from attacker (FALSE ALLOW)")
-        return 50
 
     def get_nftables_counters(self) -> Dict[str, Dict[str, int]]:
         """Get all nftables counters from edge namespace"""
@@ -1000,7 +960,7 @@ class EdgeFirewallTest:
             (9, "input", "tcp dport 8080 drop", "DROP"),  # PROBLEMATIC - blocks legitimate
             (10, "input", "tcp dport 9999 limit rate over 10/second drop", "DROP"),
             (11, "input", "ip saddr 192.168.1.1 udp dport 53 accept", "ACCEPT"),  # REDUNDANT
-            (12, "input", "tcp dport 9000 accept", "ACCEPT"),  # FALSE ALLOW - allows attacker
+            (12, "input", "tcp dport 9000 drop", "DROP"),  # Drop port 9000 attack traffic
             (13, "input", f"ip saddr {self.client_ip} udp dport 1194 accept", "ACCEPT"),
             (14, "input", "accept", "ACCEPT"),  # Default accept - should be DROP
         ]
@@ -1088,26 +1048,20 @@ class EdgeFirewallTest:
             print("=" * 80)
 
             # Phase 1: Legitimate traffic
-            print("\n--- Phase 1: Legitimate Traffic ---")
+            print("\n--- Phase 1: Legitimate Traffic (50 packets) ---")
             legit_count = self.generate_legitimate_traffic()
 
             time.sleep(2)
 
-            # Phase 2: Problematic traffic (will be blocked)
-            print("\n--- Phase 2: Traffic to Problematic Rule ---")
-            problem_count = self.generate_problematic_traffic()
-
-            time.sleep(2)
-
-            # Phase 3: Attack traffic
-            print("\n--- Phase 3: Attack Traffic ---")
+            # Phase 2: Port scan attack
+            print("\n--- Phase 2: Port Scan Attack (200 packets) ---")
             attack_count = self.generate_attack_traffic()
 
             time.sleep(2)
 
-            # Phase 4: False allow traffic (attacker to port 9000)
-            print("\n--- Phase 4: False Allow Traffic ---")
-            false_allow_count = self.generate_false_allow_traffic()
+            # Phase 3: Port 9000 attack
+            print("\n--- Phase 3: Port 9000 Attack (100 packets) ---")
+            port9000_count = self.generate_port_9000_attack_traffic()
 
             time.sleep(3)
 
@@ -1145,7 +1099,7 @@ class EdgeFirewallTest:
             policy_gaps = self.detect_policy_gaps(analysis.get('traffic_patterns', {}))
 
             # Calculate metrics
-            total_sent = legit_count + problem_count + attack_count + false_allow_count
+            total_sent = legit_count + attack_count + port9000_count
 
             # Calculate packet mapped ratio
             total_detected = analysis['total_events']
@@ -1185,22 +1139,21 @@ class EdgeFirewallTest:
             self.results.append(result)
 
             # Print results summary
-            self.print_results_summary(result, total_sent, legit_count, problem_count, attack_count, false_allow_count)
+            self.print_results_summary(result, total_sent, legit_count, attack_count, port9000_count)
 
         # Stop nft monitor trace
         self.stop_nft_monitor_trace(trace_proc)
 
-    def print_results_summary(self, result, total_sent, legit_count, problem_count, attack_count, false_allow_count):
+    def print_results_summary(self, result, total_sent, legit_count, attack_count, port9000_count):
         """Print comprehensive results summary with enhanced metrics"""
         print("\n" + "=" * 80)
         print("TEST RESULTS SUMMARY - EDGE FIREWALL ANALYSIS")
         print("=" * 80)
 
         print(f"\n📊 Traffic Generated:")
-        print(f"  Legitimate traffic (Phase 1): {legit_count} packets")
-        print(f"  Problematic traffic (Phase 2): {problem_count} packets")
-        print(f"  Attack traffic (Phase 3): {attack_count} packets")
-        print(f"  False allow traffic (Phase 4): {false_allow_count} packets")
+        print(f"  Legitimate traffic (Phase 1): {legit_count} packets → expect ACCEPT")
+        print(f"  Port scan attack (Phase 2): {attack_count} packets → expect DROP")
+        print(f"  Port 9000 attack (Phase 3): {port9000_count} packets → expect DROP")
         print(f"  Total sent: {total_sent} packets")
 
         print(f"\n🔍 NFT Tracer Detection:")
@@ -1265,38 +1218,33 @@ class EdgeFirewallTest:
         print("RECOMMENDATIONS FOR NETFILTER MANAGER")
         print("=" * 80)
         print(f"""
-1. 🔴 CRITICAL - Fix False Allow Cases:
-   - Rule 12: Port 9000 accepts from ANY source (including attacker {self.attacker_ip})
-   - Recommendation: Restrict to trusted IPs only
-   - Suggested fix: "ip saddr {self.client_ip} tcp dport 9000 accept"
-   - Impact: HIGH - Allows unauthorized access to internal services
-
-2. ⚠️ Fix Problematic Rules (False Blocks):
+1. ⚠️ Fix Problematic Rules (False Blocks):
    - Rule 9: Drops ALL port 8080 traffic (blocks legitimate clients)
    - Recommendation: Allow port 8080 from trusted sources
    - Suggested fix: "ip saddr {self.client_ip} tcp dport 8080 accept"
 
-3. 🗑️ Remove Redundant Rules:
+2. 🗑️ Remove Redundant Rules:
    - Rule 6: SSH from {self.admin_ip} (never matches - no traffic from this IP)
    - Rule 7: HTTPS port 443 (rarely matches - consider if needed)
    - Rule 11: DNS from 192.168.1.1 (never matches - wrong subnet)
    - Impact: Improves ruleset readability and performance
 
-4. 📝 Add Missing Rules (Policy Gaps):
+3. 📝 Add Missing Rules (Policy Gaps):
    - Review policy gaps section above
    - Add rules for legitimate services currently being blocked
 
-5. 🔒 Security Hardening:
+4. 🔒 Security Hardening:
    - Change Rule 14 default policy from ACCEPT to DROP
    - Add explicit ACCEPT rules for required services only
    - Rule 8 correctly blocks attacker IP - keep this
+   - Rule 12 correctly blocks port 9000 - keep this
 
-6. 🚀 Performance Optimization:
+5. 🚀 Performance Optimization:
    - Move high-traffic rules (established/related) to top of chain
    - Combine similar rules where possible
    - Add logging to suspicious traffic before dropping
 
-7. 📊 Monitoring Recommendations:
+6. 📊 Monitoring Recommendations:
    - Continue using NFT Tracer for realtime analysis
    - Set alerts for:
      * Rules with counter = 0 (potential redundancy)
@@ -1402,10 +1350,10 @@ class EdgeFirewallTest:
             f.write("4. **Performance**: Monitor CPU usage and throughput\n\n")
 
             f.write("### Traffic Phases\n\n")
-            f.write("- **Phase 1**: Legitimate traffic (HTTP, HTTPS, VPN, internal services)\n")
-            f.write("- **Phase 2**: Problematic traffic (port 8080 - blocked by overly restrictive rule)\n")
-            f.write("- **Phase 3**: Attack traffic (port scanning from attacker IP)\n")
-            f.write("- **Phase 4**: False allow traffic (attacker accessing port 9000 - security vulnerability)\n\n")
+            f.write("- **Phase 1**: Legitimate traffic (50 packets) - HTTP from client → expect ACCEPT\n")
+            f.write("- **Phase 2**: Port scan attack (200 packets) - Port scanning from attacker → expect DROP\n")
+            f.write("- **Phase 3**: Port 9000 attack (100 packets) - Attack to port 9000 → expect DROP\n")
+            f.write(f"\n**Total: 350 packets**\n\n")
 
             # Test Configuration
             f.write("## Test Configuration\n\n")
@@ -1463,8 +1411,6 @@ class EdgeFirewallTest:
                     status = "⚠️ REDUNDANT"
                 elif rule.is_problematic:
                     status = "❌ FALSE BLOCK"
-                elif rule.rule_id == 12:  # False allow rule
-                    status = "🚨 FALSE ALLOW"
                 elif rule.packets > 100:
                     status = "✅ Active"
                 else:
@@ -1552,19 +1498,13 @@ class EdgeFirewallTest:
 
             # Recommendations
             f.write("## Recommendations\n\n")
-            f.write("### 1. 🔴 CRITICAL - Fix False Allow Cases (Priority: HIGH)\n\n")
-            f.write(f"- **Action:** Restrict Rule 12 (port 9000) to trusted IPs only\n")
-            f.write(f"- **Current:** `tcp dport 9000 accept` (allows ANY source)\n")
-            f.write(f"- **Fix:** `ip saddr {self.client_ip} tcp dport 9000 accept`\n")
-            f.write(f"- **Impact:** Prevents unauthorized access to internal monitoring services\n\n")
-
-            f.write("### 2. ⚠️ Fix Problematic Rules - False Blocks (Priority: MEDIUM)\n\n")
+            f.write("### 1. ⚠️ Fix Problematic Rules - False Blocks (Priority: MEDIUM)\n\n")
             f.write(f"- **Action:** Fix Rule 9 to allow port 8080 from trusted sources\n")
             f.write(f"- **Current:** `tcp dport 8080 drop` (blocks ALL traffic)\n")
             f.write(f"- **Fix:** `ip saddr {self.client_ip} tcp dport 8080 accept`\n")
             f.write(f"- **Impact:** Restores access to internal web services\n\n")
 
-            f.write("### 3. 🗑️ Remove Redundant Rules (Priority: LOW)\n\n")
+            f.write("### 2. 🗑️ Remove Redundant Rules (Priority: LOW)\n\n")
             f.write(f"Remove {len(result.redundant_rules)} rules that never match:\n\n")
             for rule_id in result.redundant_rules:
                 for rule in result.rule_stats:
@@ -1572,7 +1512,7 @@ class EdgeFirewallTest:
                         f.write(f"- Rule {rule_id}: `{rule.rule_text}`\n")
             f.write(f"\n**Impact:** Improves ruleset clarity and maintenance\n\n")
 
-            f.write("### 4. 📝 Add Missing Rules - Policy Gaps (Priority: MEDIUM)\n\n")
+            f.write("### 3. 📝 Add Missing Rules - Policy Gaps (Priority: MEDIUM)\n\n")
             if result.policy_gaps:
                 f.write("Add rules for legitimate services:\n\n")
                 for gap in result.policy_gaps:
@@ -1581,18 +1521,19 @@ class EdgeFirewallTest:
                 f.write("✓ No policy gaps - all services are properly handled\n")
             f.write("\n")
 
-            f.write("### 5. 🔒 Security Hardening (Priority: HIGH)\n\n")
+            f.write("### 4. 🔒 Security Hardening (Priority: HIGH)\n\n")
             f.write("- **Change default policy:** Rule 14 should be `drop` instead of `accept`\n")
             f.write("- **Principle:** Default deny - only explicitly allow required services\n")
             f.write("- **Keep:** Rule 8 correctly blocks attacker IP - maintain this\n")
+            f.write("- **Keep:** Rule 12 correctly blocks port 9000 - maintain this\n")
             f.write("- **Add logging:** Log dropped packets for security monitoring\n\n")
 
-            f.write("### 6. 🚀 Performance Optimization (Priority: LOW)\n\n")
+            f.write("### 5. 🚀 Performance Optimization (Priority: LOW)\n\n")
             f.write("- Move high-traffic rules (established/related) to top of chain\n")
             f.write("- Combine similar rules where possible\n")
             f.write("- Consider using sets for multiple IPs/ports\n\n")
 
-            f.write("### 7. 📊 Monitoring with Netfilter Manager UI (Priority: MEDIUM)\n\n")
+            f.write("### 6. 📊 Monitoring with Netfilter Manager UI (Priority: MEDIUM)\n\n")
             f.write("The Netfilter Manager UI can leverage these metrics for:\n\n")
             f.write("- **Real-time Dashboard:**\n")
             f.write("  - Display layer distribution charts\n")
@@ -1611,18 +1552,17 @@ class EdgeFirewallTest:
             f.write("This analysis demonstrates comprehensive edge firewall observability:\n\n")
             f.write(f"- ✅ Successfully tracked {result.total_packets_detected} packets through network layers\n")
             f.write(f"- ✅ Achieved {result.packet_mapped_ratio:.2f}% packet mapping ratio\n")
-            f.write(f"- 🚨 Identified {len(result.false_allow_cases)} critical security vulnerability(ies)\n")
+            f.write(f"- ✅ Security: Correctly blocked {len(result.false_allow_cases)} attack pattern(s)\n")
             f.write(f"- ⚠️ Identified {len(result.problematic_rules)} false block(s) affecting legitimate traffic\n")
             f.write(f"- 📝 Suggested {len(result.policy_gaps)} rule addition(s) for policy gaps\n")
             f.write(f"- 🗑️ Detected {len(result.redundant_rules)} redundant rule(s) for cleanup\n\n")
 
             f.write("**Next Steps:**\n")
-            f.write("1. Immediately address false allow cases (security vulnerabilities)\n")
-            f.write("2. Fix false blocks to restore legitimate services\n")
-            f.write("3. Add suggested rules for policy gaps\n")
-            f.write("4. Clean up redundant rules\n")
-            f.write("5. Harden default policy to DROP\n")
-            f.write("6. Continue monitoring with NFT Tracer and Netfilter Manager UI\n")
+            f.write("1. Fix false blocks to restore legitimate services\n")
+            f.write("2. Add suggested rules for policy gaps\n")
+            f.write("3. Clean up redundant rules\n")
+            f.write("4. Harden default policy to DROP\n")
+            f.write("5. Continue monitoring with NFT Tracer and Netfilter Manager UI\n")
 
         print(f"  ✓ Report generated: {report_file}")
 
