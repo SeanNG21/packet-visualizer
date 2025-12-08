@@ -561,6 +561,56 @@ function Dashboard() {
                       </span>
                     </div>
 
+                    {/* NEW: Display Filter Info */}
+                    {sessionStats.filter_enabled && (
+                      <>
+                        <div className="detail" style={{gridColumn: '1 / -1', marginTop: '1rem'}}>
+                          <div style={{
+                            padding: '1rem',
+                            background: 'linear-gradient(135deg, #fff3cd 0%, #ffe69c 100%)',
+                            borderRadius: '8px',
+                            border: '2px solid #ffc107'
+                          }}>
+                            <div style={{ marginBottom: '0.75rem', fontWeight: '600', color: '#856404' }}>
+                              🎯 Trace Filter Active
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem', fontSize: '0.9rem' }}>
+                              {sessionStats.trace_filter?.src_ip && (
+                                <div>
+                                  <strong>Source IP:</strong> {sessionStats.trace_filter.src_ip}
+                                </div>
+                              )}
+                              {sessionStats.trace_filter?.dst_ip && (
+                                <div>
+                                  <strong>Dest IP:</strong> {sessionStats.trace_filter.dst_ip}
+                                </div>
+                              )}
+                              {sessionStats.trace_filter?.src_port && (
+                                <div>
+                                  <strong>Source Port:</strong> {sessionStats.trace_filter.src_port}
+                                </div>
+                              )}
+                              {sessionStats.trace_filter?.dst_port && (
+                                <div>
+                                  <strong>Dest Port:</strong> {sessionStats.trace_filter.dst_port}
+                                </div>
+                              )}
+                              {sessionStats.trace_filter?.comm && (
+                                <div>
+                                  <strong>Process:</strong> {sessionStats.trace_filter.comm}
+                                </div>
+                              )}
+                            </div>
+                            {sessionStats.filtered_events !== undefined && (
+                              <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid #ffc107', color: '#666' }}>
+                                <strong>{sessionStats.filtered_events.toLocaleString()}</strong> events filtered out
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </>
+                    )}
+
                     {sessionStats.mode === 'nft' && (
                       <>
                         <div className="detail">

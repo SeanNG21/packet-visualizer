@@ -125,6 +125,75 @@ function SessionRealtimeStats({ sessionId }) {
         </div>
       </div>
 
+      {/* NEW: Filter Info Panel */}
+      {stats.filter_enabled && (
+        <div className="realtime-panel" style={{
+          background: 'linear-gradient(135deg, #fff3cd 0%, #ffe69c 100%)',
+          border: '2px solid #ffc107',
+          marginBottom: '1.5rem'
+        }}>
+          <h3 style={{ color: '#856404', marginBottom: '1rem' }}>🎯 Trace Filter Active</h3>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
+            {stats.trace_filter?.src_ip && (
+              <div className="filter-item">
+                <strong>Source IP:</strong>
+                <span style={{ marginLeft: '0.5rem', fontFamily: 'monospace', color: '#495057' }}>
+                  {stats.trace_filter.src_ip}
+                </span>
+              </div>
+            )}
+            {stats.trace_filter?.dst_ip && (
+              <div className="filter-item">
+                <strong>Dest IP:</strong>
+                <span style={{ marginLeft: '0.5rem', fontFamily: 'monospace', color: '#495057' }}>
+                  {stats.trace_filter.dst_ip}
+                </span>
+              </div>
+            )}
+            {stats.trace_filter?.src_port && (
+              <div className="filter-item">
+                <strong>Source Port:</strong>
+                <span style={{ marginLeft: '0.5rem', fontFamily: 'monospace', color: '#495057' }}>
+                  {stats.trace_filter.src_port}
+                </span>
+              </div>
+            )}
+            {stats.trace_filter?.dst_port && (
+              <div className="filter-item">
+                <strong>Dest Port:</strong>
+                <span style={{ marginLeft: '0.5rem', fontFamily: 'monospace', color: '#495057' }}>
+                  {stats.trace_filter.dst_port}
+                </span>
+              </div>
+            )}
+            {stats.trace_filter?.comm && (
+              <div className="filter-item">
+                <strong>Process:</strong>
+                <span style={{ marginLeft: '0.5rem', fontFamily: 'monospace', color: '#495057' }}>
+                  {stats.trace_filter.comm}
+                </span>
+              </div>
+            )}
+          </div>
+          {stats.filtered_events !== undefined && stats.filtered_events > 0 && (
+            <div style={{
+              marginTop: '1rem',
+              paddingTop: '1rem',
+              borderTop: '1px solid #ffc107',
+              fontSize: '0.95rem',
+              color: '#666'
+            }}>
+              <strong style={{ color: '#856404' }}>{stats.filtered_events.toLocaleString()}</strong> events filtered out
+              {stats.total_events > 0 && (
+                <span style={{ marginLeft: '0.5rem' }}>
+                  ({((stats.filtered_events / (stats.total_events + stats.filtered_events)) * 100).toFixed(1)}% reduction)
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ENHANCED: Pipeline Statistics Panel */}
       {stats.mode === 'full' && stats.pipelines && Array.isArray(stats.pipelines) && (
         <div className="realtime-panel full-width">
