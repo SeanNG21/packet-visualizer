@@ -137,17 +137,58 @@ function RealtimeView({ initialFilter = null, autoEnable = false }) {
 
     try {
       if (enabled) {
+        // Disable realtime tracing (backend stops emitting)
         await axios.post(`${API_BASE}/realtime/disable`);
         setEnabled(false);
 
-        // Disconnect socket when disabling to stop background tracing
-        if (globalSocket) {
-          console.log('[Realtime] Disconnecting socket on disable');
-          globalSocket.disconnect();
-          globalSocket = null;
-          setConnected(false);
-        }
+        // Keep socket connected but idle - backend won't emit when disabled
+        // This prevents race condition where socket disconnects while backend is mid-emission
+        console.log('[Realtime] Disabled - socket stays connected but idle');
       } else {
+        // Ensure socket is connected before enabling
+        if (!globalSocket || !globalSocket.connected) {
+          console.log('[Realtime] Reconnecting socket before enable');
+          // Recreate socket if it was destroyed
+          if (!globalSocket) {
+            globalSocket = io(SOCKET_URL, {
+              transports: ['websocket', 'polling'],
+              reconnection: true,
+              reconnectionDelay: 1000,
+              reconnectionAttempts: 5
+            });
+
+            globalSocket.on('connect', () => {
+              console.log('[Realtime] Connected to WebSocket');
+              setConnected(true);
+            });
+
+            globalSocket.on('disconnect', () => {
+              console.log('[Realtime] Disconnected from WebSocket');
+              setConnected(false);
+            });
+
+            globalSocket.on('stats_update', (stats) => {
+              setStats(stats);
+            });
+
+            globalSocket.on('status', (status) => {
+              setEnabled(status.enabled);
+            });
+          } else {
+            globalSocket.connect();
+          }
+
+          // Wait for connection
+          await new Promise((resolve) => {
+            if (globalSocket.connected) {
+              resolve();
+            } else {
+              globalSocket.once('connect', resolve);
+              setTimeout(resolve, 2000); // Timeout after 2s
+            }
+          });
+        }
+
         // Send filter when enabling
         await axios.post(`${API_BASE}/realtime/enable`, {
           trace_filter: traceFilter

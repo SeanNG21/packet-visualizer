@@ -1482,8 +1482,13 @@ class RealtimeTracer:
 
         self.running = False
 
+        # Wait for threads to finish current iteration (max 2 seconds)
+        # This prevents race condition with socket disconnection
+        print("[*] Stopping tracer threads...")
+        time.sleep(0.5)  # Give threads time to see running=False and exit cleanly
+
         # MEMORY LEAK FIX: Aggressive cleanup
-        print("[*] Stopping tracer and cleaning up memory...")
+        print("[*] Cleaning up memory...")
 
         # Flush last metrics bucket before cleanup (IMPORTANT: must happen before stats.reset())
         if self.bucket_manager and self.flask_app:
