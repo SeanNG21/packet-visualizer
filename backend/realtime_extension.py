@@ -2511,12 +2511,16 @@ class RealtimeExtension:
         
         print("[*] RealtimeExtension initialized")
     
-    def enable(self) -> bool:
-        """Enable realtime tracing"""
+    def enable(self, trace_filter: dict = None) -> bool:
+        """Enable realtime tracing with optional filter
+
+        Args:
+            trace_filter: Optional 6-tuple filter dict (src_ip, dst_ip, src_port, dst_port, protocol, comm)
+        """
         if self.tracer and self.tracer.running:
             return True
 
-        self.tracer = RealtimeTracer(self.socketio)
+        self.tracer = RealtimeTracer(self.socketio, trace_filter=trace_filter)
 
         # Pass flask app to enable metrics bucket manager
         if self.tracer.start(flask_app=self.app):
@@ -2679,8 +2683,18 @@ def add_realtime_routes(app: Flask, realtime: RealtimeExtension):
     @app.route('/api/realtime/enable', methods=['POST'])
     def enable_realtime_compat():
         try:
-            if realtime.enable():
-                return jsonify({'status': 'enabled'})
+            # Get trace_filter from request body (optional)
+            data = request.json or {}
+            trace_filter = data.get('trace_filter', {})
+
+            print(f"[Realtime] Enabling with filter: {trace_filter}")
+
+            if realtime.enable(trace_filter=trace_filter):
+                return jsonify({
+                    'status': 'enabled',
+                    'filter_enabled': realtime.tracer.stats.filter_enabled if realtime.tracer else False,
+                    'trace_filter': realtime.tracer.stats.trace_filter if realtime.tracer else {}
+                })
             else:
                 return jsonify({'error': 'Failed to start realtime tracer'}), 500
         except Exception as e:

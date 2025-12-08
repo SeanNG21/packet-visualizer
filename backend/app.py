@@ -1730,7 +1730,9 @@ class TraceSession:
             })
 
         if self.mode in ['nft', 'full']:
-            drops = sum(1 for t in self.completed_traces if t.final_verdict == 0)
+            # Packets Dropped = DROP (0) + STOLEN (2)
+            drops = sum(1 for t in self.completed_traces if t.final_verdict in [0, 2])
+            # Packets Accepted = ACCEPT (1) only
             accepts = sum(1 for t in self.completed_traces if t.final_verdict == 1)
             summary['statistics'].update({
                 'packets_dropped': drops,

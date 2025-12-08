@@ -139,6 +139,14 @@ function RealtimeView({ initialFilter = null, autoEnable = false }) {
       if (enabled) {
         await axios.post(`${API_BASE}/realtime/disable`);
         setEnabled(false);
+
+        // Disconnect socket when disabling to stop background tracing
+        if (globalSocket) {
+          console.log('[Realtime] Disconnecting socket on disable');
+          globalSocket.disconnect();
+          globalSocket = null;
+          setConnected(false);
+        }
       } else {
         // Send filter when enabling
         await axios.post(`${API_BASE}/realtime/enable`, {

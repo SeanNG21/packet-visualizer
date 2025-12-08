@@ -154,12 +154,18 @@ const TraceViewer = ({ filename }) => {
           <div className="stat-value">{traceData?.statistics?.total_packets || 0}</div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">Packets Accepted</div>
-          <div className="stat-value accept">{traceData?.statistics?.packets_accepted || 0}</div>
-        </div>
-        <div className="stat-card">
           <div className="stat-label">Packets Dropped</div>
           <div className="stat-value drop">{traceData?.statistics?.packets_dropped || 0}</div>
+          <div className="stat-hint" style={{fontSize: '0.75rem', color: '#999', marginTop: '0.25rem'}}>
+            (DROP + STOLEN verdicts)
+          </div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-label">Packets Accepted</div>
+          <div className="stat-value accept">{traceData?.statistics?.packets_accepted || 0}</div>
+          <div className="stat-hint" style={{fontSize: '0.75rem', color: '#999', marginTop: '0.25rem'}}>
+            (ACCEPT verdicts only)
+          </div>
         </div>
         <div className="stat-card">
           <div className="stat-label">Functions Traced</div>
