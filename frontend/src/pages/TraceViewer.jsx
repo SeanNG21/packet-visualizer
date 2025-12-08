@@ -143,12 +143,12 @@ const TraceViewer = ({ filename }) => {
           <span><strong>File:</strong> {filename}</span>
           <span><strong>Session:</strong> {traceData?.session?.id}</span>
           <span><strong>Mode:</strong> {traceData?.session?.mode?.toUpperCase()}</span>
-          <span><strong>Total Packets:</strong> {traceData?.statistics?.total_packets}</span>
+          {/* <span><strong>Total Packets:</strong> {traceData?.statistics?.total_packets}</span> */}
           <span><strong>Total Events:</strong> {traceData?.statistics?.total_events}</span>
         </div>
       </div>
 
-      <div className="trace-statistics">
+      {/* <div className="trace-statistics">
         <div className="stat-card">
           <div className="stat-label">Packets Analyzed</div>
           <div className="stat-value">{traceData?.statistics?.total_packets || 0}</div>
@@ -175,7 +175,7 @@ const TraceViewer = ({ filename }) => {
           <div className="stat-label">Duration</div>
           <div className="stat-value">{traceData?.session?.duration_seconds?.toFixed(2) || 0}s</div>
         </div>
-      </div>
+      </div> */}
 
       <div className="trace-viewer-content">
         <div className={`packet-list-panel ${selectedPacket ? 'split' : 'full'}`}>
