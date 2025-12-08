@@ -937,6 +937,7 @@ class TraceSession:
             'dst_ip': '10.0.0.1',
             'src_port': 12345,
             'dst_port': 80,
+            'protocol': 6,  # TCP (1=ICMP, 6=TCP, 17=UDP, 58=ICMPv6, 132=SCTP)
             'comm': 'curl'
         }
         Returns True if filter disabled or event matches.
@@ -972,6 +973,12 @@ class TraceSession:
         if self.trace_filter.get('dst_port'):
             event_dst_port = event.dst_port if hasattr(event, 'dst_port') else 0
             if event_dst_port != int(self.trace_filter['dst_port']):
+                return False
+
+        # Check protocol
+        if self.trace_filter.get('protocol'):
+            event_protocol = event.protocol if hasattr(event, 'protocol') else 0
+            if event_protocol != int(self.trace_filter['protocol']):
                 return False
 
         # Check comm (process name)

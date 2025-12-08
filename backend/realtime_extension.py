@@ -740,6 +740,15 @@ class RealtimeStats:
             except (ValueError, TypeError):
                 pass
 
+        # Check protocol
+        if self.trace_filter.get('protocol'):
+            try:
+                filter_protocol = int(self.trace_filter['protocol'])
+                if event.protocol != filter_protocol:
+                    return False
+            except (ValueError, TypeError):
+                pass
+
         # Check comm (process name)
         if self.trace_filter.get('comm'):
             if event.comm != self.trace_filter['comm']:
@@ -1873,6 +1882,15 @@ class SessionStatsTracker:
             try:
                 filter_port = int(self.trace_filter['dst_port'])
                 if event.get('dst_port') != filter_port:
+                    return False
+            except (ValueError, TypeError):
+                pass
+
+        # Check protocol
+        if self.trace_filter.get('protocol'):
+            try:
+                filter_protocol = int(self.trace_filter['protocol'])
+                if event.get('protocol') != filter_protocol:
                     return False
             except (ValueError, TypeError):
                 pass

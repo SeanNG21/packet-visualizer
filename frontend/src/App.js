@@ -28,6 +28,7 @@ function Dashboard() {
       dst_ip: '',
       src_port: '',
       dst_port: '',
+      protocol: '',
       comm: ''
     }
   });
@@ -158,6 +159,7 @@ function Dashboard() {
           dst_ip: '',
           src_port: '',
           dst_port: '',
+          protocol: '',
           comm: ''
         }
       });
@@ -385,6 +387,24 @@ function Dashboard() {
                       />
                     </div>
                     <div className="form-group">
+                      <label>Protocol</label>
+                      <select
+                        className="form-select"
+                        value={newSession.trace_filter.protocol}
+                        onChange={(e) => setNewSession({
+                          ...newSession,
+                          trace_filter: {...newSession.trace_filter, protocol: e.target.value}
+                        })}
+                      >
+                        <option value="">All Protocols</option>
+                        <option value="1">ICMP</option>
+                        <option value="6">TCP</option>
+                        <option value="17">UDP</option>
+                        <option value="58">ICMPv6</option>
+                        <option value="132">SCTP</option>
+                      </select>
+                    </div>
+                    <div className="form-group">
                       <label>Process Name</label>
                       <input
                         type="text"
@@ -429,6 +449,7 @@ function Dashboard() {
                           dst_ip: '',
                           src_port: '',
                           dst_port: '',
+                          protocol: '',
                           comm: ''
                         };
                         setRealtimeFilter(filter);
