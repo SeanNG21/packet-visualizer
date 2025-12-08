@@ -1488,13 +1488,14 @@ class TraceSession:
                     except Exception as e:
                         pass
 
-            elif event.event_type >= 10 and event.event_type <= 25:  # Layer-specific events
+            elif event.event_type >= 10 and event.event_type <= 41:  # Layer-specific events (INBOUND 10-25, OUTBOUND 30-41)
                 # Get layer and function name from event type
                 layer = EVENT_TYPE_TO_LAYER.get(event.event_type, 'Unknown')
                 func_name = event.function_name.decode('utf-8', errors='ignore').strip()
                 if not func_name:
                     # Derive function name from event type
                     event_type_func_map = {
+                        # INBOUND
                         EVENT_TYPE_GRO_IN: 'dev_gro_receive',
                         EVENT_TYPE_TC_IN: 'tcf_classify',
                         EVENT_TYPE_TC_VERDICT: 'tcf_classify',
@@ -1509,6 +1510,19 @@ class TraceSession:
                         EVENT_TYPE_SOCK_TCP_IN: 'tcp_queue_rcv',
                         EVENT_TYPE_SOCK_UDP_IN: 'udp_queue_rcv_skb',
                         EVENT_TYPE_SOCK_DROP: 'tcp_queue_rcv',
+                        # OUTBOUND
+                        EVENT_TYPE_APP_TCP_SEND: 'tcp_sendmsg',
+                        EVENT_TYPE_APP_UDP_SEND: 'udp_sendmsg',
+                        EVENT_TYPE_TCP_OUT: '__tcp_transmit_skb',
+                        EVENT_TYPE_UDP_OUT: 'udp_send_skb',
+                        EVENT_TYPE_ROUTE_OUT_LOOKUP: 'ip_route_output_flow',
+                        EVENT_TYPE_ROUTE_OUT_LOOKUP_VERDICT: 'ip_route_output_flow',
+                        EVENT_TYPE_ROUTE_OUT: 'ip_local_out',
+                        EVENT_TYPE_ROUTE_OUT_DISCARD: 'dst_discard_out',
+                        EVENT_TYPE_TC_EGRESS_IN: '__dev_queue_xmit',
+                        EVENT_TYPE_TC_EGRESS_VERDICT: '__dev_queue_xmit',
+                        EVENT_TYPE_DRIVER_TX: 'dev_hard_start_xmit',
+                        EVENT_TYPE_DRIVER_TX_FAIL: 'dev_hard_start_xmit',
                     }
                     func_name = event_type_func_map.get(event.event_type, 'unknown')
 
@@ -1517,13 +1531,19 @@ class TraceSession:
                 self.events_by_func[func_name] += 1
 
                 # CRITICAL: Only VERDICT events have verdicts, IN events don't!
-                # Verdict events: TC_VERDICT, CT_VERDICT, ROUTE_VERDICT,
+                # Verdict events: TC_VERDICT, NAT_PRE_VERDICT, CT_VERDICT, ROUTE_VERDICT,
                 #                 TCP_DROP, UDP_DROP, SOCK_DROP
-                # IN events: GRO_IN, TC_IN, CT_IN, ROUTE_IN,
+                #                 ROUTE_OUT_LOOKUP_VERDICT, ROUTE_OUT_DISCARD, TC_EGRESS_VERDICT, DRIVER_TX_FAIL
+                # IN events: GRO_IN, TC_IN, NAT_PRE_IN, CT_IN, ROUTE_IN,
                 #           TCP_IN, UDP_IN, SOCK_TCP_IN, SOCK_UDP_IN
+                #           APP_TCP_SEND, APP_UDP_SEND, TCP_OUT, UDP_OUT, ROUTE_OUT_LOOKUP, ROUTE_OUT, TC_EGRESS_IN, DRIVER_TX
                 is_verdict_event = event.event_type in [
-                    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_CT_VERDICT,
-                    EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP
+                    # INBOUND VERDICTS
+                    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT, EVENT_TYPE_CT_VERDICT,
+                    EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP,
+                    # OUTBOUND VERDICTS
+                    EVENT_TYPE_ROUTE_OUT_LOOKUP_VERDICT, EVENT_TYPE_ROUTE_OUT_DISCARD,
+                    EVENT_TYPE_TC_EGRESS_VERDICT, EVENT_TYPE_DRIVER_TX_FAIL
                 ]
 
                 # NEW: Count layer verdicts (separate from NFT verdicts)
