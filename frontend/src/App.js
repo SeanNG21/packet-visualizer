@@ -267,7 +267,12 @@ function Dashboard() {
           </button>
           <button
             className={`tab ${activeTab === 'realtime' ? 'active' : ''}`}
-            onClick={() => setActiveTab('realtime')}
+            onClick={() => {
+              setActiveTab('realtime');
+              // Reset auto-enable when clicking tab directly (not from session)
+              setAutoEnableRealtime(false);
+              setRealtimeFilter(null);
+            }}
           >
             🎥 Realtime
           </button>

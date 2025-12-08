@@ -38,7 +38,7 @@ from pipeline_model import (
     # Event types
     EVENT_TYPE_FUNCTION_CALL, EVENT_TYPE_NFT_CHAIN, EVENT_TYPE_NFT_RULE,
     EVENT_TYPE_NF_VERDICT, EVENT_TYPE_GRO_IN, EVENT_TYPE_TC_IN,
-    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_IN, EVENT_TYPE_NAT_PRE_VERDICT,
+    EVENT_TYPE_TC_VERDICT,
     EVENT_TYPE_CT_IN, EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_IN,
     EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_IN, EVENT_TYPE_TCP_DROP,
     EVENT_TYPE_UDP_IN, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_TCP_IN,
@@ -496,11 +496,11 @@ class RealtimeStats:
         self.pipelines: Dict[str, PipelineStats] = {
             'Inbound': PipelineStats(active_nodes={
                 'GRO', 'TC Ingress', 'IP Receive',
-                'Netfilter PREROUTING', 'Conntrack', 'NAT PREROUTING', 'Routing Decision'
+                'Netfilter PREROUTING', 'Conntrack', 'Routing Decision'
             }),
             'Outbound': PipelineStats(active_nodes={
                 'Application', 'TCP/UDP Output', 'Netfilter OUTPUT',
-                'Routing Lookup', 'NAT POSTROUTING', 'TC Egress', 'Driver TX'
+                'Routing Lookup', 'TC Egress', 'Driver TX'
             }),
             'Local Delivery': PipelineStats(active_nodes={
                 'Netfilter INPUT', 'TCP/UDP', 'Socket'
@@ -576,9 +576,9 @@ class RealtimeStats:
                 self.skb_state[skb_addr]['has_rule_eval'] = True
             return
 
-        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, NAT_PRE_VERDICT, etc.)
+        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, CT_VERDICT, etc.)
         # Đếm BOTH accept AND drop verdicts
-        if event_type in [EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT,
+        if event_type in [EVENT_TYPE_TC_VERDICT,
                           EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
                           EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
             key = (skb_addr, verdict_name)
@@ -825,7 +825,7 @@ class RealtimeStats:
             verdict_to_count = None
             if event.event_type == EVENT_TYPE_NFT_RULE:
                 verdict_to_count = event.verdict_name
-            elif event.event_type in [EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT,
+            elif event.event_type in [EVENT_TYPE_TC_VERDICT,
                                        EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
                                        EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
                 # For layer-specific verdict events, also pass verdict to NodeStats
@@ -1055,11 +1055,11 @@ class RealtimeStats:
             self.pipelines = {
                 'Inbound': PipelineStats(active_nodes={
                     'GRO', 'TC Ingress',
-                    'Netfilter PREROUTING', 'Conntrack', 'NAT PREROUTING', 'Routing Decision'
+                    'Netfilter PREROUTING', 'Conntrack', 'Routing Decision'
                 }),
                 'Outbound': PipelineStats(active_nodes={
                     'Application', 'TCP/UDP Output', 'Netfilter OUTPUT',
-                    'Routing Lookup', 'NAT POSTROUTING', 'TC Egress', 'Driver TX'
+                    'Routing Lookup', 'TC Egress', 'Driver TX'
                 }),
                 'Local Delivery': PipelineStats(active_nodes={
                     'Netfilter INPUT', 'TCP/UDP', 'Socket'
@@ -1489,6 +1489,23 @@ class RealtimeTracer:
         self.func_name_cache.clear()
         self.stats.reset()
 
+        # Cleanup alert engine
+        if hasattr(self, 'alert_engine') and self.alert_engine:
+            try:
+                # Clear alert history
+                if hasattr(self.alert_engine, 'recent_alerts'):
+                    self.alert_engine.recent_alerts.clear()
+                self.alert_engine = None
+            except:
+                pass
+
+        # Cleanup bucket manager
+        if hasattr(self, 'bucket_manager') and self.bucket_manager:
+            try:
+                self.bucket_manager = None
+            except:
+                pass
+
         # Cleanup BPF resources
         if self.bpf:
             try:
@@ -1795,11 +1812,11 @@ class SessionStatsTracker:
         self.pipelines: Dict[str, PipelineStats] = {
             'Inbound': PipelineStats(active_nodes={
                 'GRO', 'TC Ingress', 'IP Receive',
-                'Netfilter PREROUTING', 'Conntrack', 'NAT PREROUTING', 'Routing Decision'
+                'Netfilter PREROUTING', 'Conntrack', 'Routing Decision'
             }),
             'Outbound': PipelineStats(active_nodes={
                 'Application', 'TCP/UDP Output', 'Netfilter OUTPUT',
-                'Routing Lookup', 'NAT POSTROUTING', 'TC Egress', 'Driver TX'
+                'Routing Lookup', 'TC Egress', 'Driver TX'
             }),
             'Local Delivery': PipelineStats(active_nodes={
                 'Netfilter INPUT', 'TCP/UDP', 'Socket'
@@ -1928,9 +1945,9 @@ class SessionStatsTracker:
                 self.skb_state[skb_addr]['has_rule_eval'] = True
             return
 
-        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, NAT_PRE_VERDICT, etc.)
+        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, CT_VERDICT, etc.)
         # Đếm BOTH accept AND drop verdicts
-        if event_type in [EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT,
+        if event_type in [EVENT_TYPE_TC_VERDICT,
                           EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
                           EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
             key = (skb_addr, verdict_name)

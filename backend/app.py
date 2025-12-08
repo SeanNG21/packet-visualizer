@@ -33,7 +33,7 @@ from pipeline_model import (
     # Event types
     EVENT_TYPE_FUNCTION_CALL, EVENT_TYPE_NFT_CHAIN, EVENT_TYPE_NFT_RULE,
     EVENT_TYPE_NF_VERDICT, EVENT_TYPE_GRO_IN, EVENT_TYPE_TC_IN,
-    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_IN, EVENT_TYPE_NAT_PRE_VERDICT,
+    EVENT_TYPE_TC_VERDICT,
     EVENT_TYPE_CT_IN, EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_IN,
     EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_IN, EVENT_TYPE_TCP_DROP,
     EVENT_TYPE_UDP_IN, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_TCP_IN,
@@ -1230,6 +1230,22 @@ class TraceSession:
                 'Inbound': defaultdict(int),
                 'Outbound': defaultdict(int)
             }
+            # Clear verdict and drop tracking
+            self.nft_verdicts.clear()
+            self.layer_verdicts.clear()
+            self.drops_by_layer.clear()
+            self.func_id_to_name.clear()
+            self.functions = []
+
+        # Cleanup session engine if exists
+        if hasattr(self, 'session_engine') and self.session_engine:
+            try:
+                # Close any open log files
+                if hasattr(self.session_engine, '_log_file'):
+                    self.session_engine._log_file.close()
+                self.session_engine = None
+            except:
+                pass
 
         if self.bpf_nft:
             try:
@@ -1470,8 +1486,6 @@ class TraceSession:
                         EVENT_TYPE_GRO_IN: 'dev_gro_receive',
                         EVENT_TYPE_TC_IN: 'tcf_classify',
                         EVENT_TYPE_TC_VERDICT: 'tcf_classify',
-                        EVENT_TYPE_NAT_PRE_IN: 'nf_conntrack_in',
-                        EVENT_TYPE_NAT_PRE_VERDICT: 'nf_conntrack_in',
                         EVENT_TYPE_CT_IN: 'nf_conntrack_in',
                         EVENT_TYPE_CT_VERDICT: 'nf_conntrack_in',
                         EVENT_TYPE_ROUTE_IN: 'ip_route_input_noref',
@@ -1491,12 +1505,12 @@ class TraceSession:
                 self.events_by_func[func_name] += 1
 
                 # CRITICAL: Only VERDICT events have verdicts, IN events don't!
-                # Verdict events: TC_VERDICT, NAT_PRE_VERDICT, CT_VERDICT, ROUTE_VERDICT,
+                # Verdict events: TC_VERDICT, CT_VERDICT, ROUTE_VERDICT,
                 #                 TCP_DROP, UDP_DROP, SOCK_DROP
-                # IN events: GRO_IN, TC_IN, NAT_PRE_IN, CT_IN, ROUTE_IN,
+                # IN events: GRO_IN, TC_IN, CT_IN, ROUTE_IN,
                 #           TCP_IN, UDP_IN, SOCK_TCP_IN, SOCK_UDP_IN
                 is_verdict_event = event.event_type in [
-                    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT, EVENT_TYPE_CT_VERDICT,
+                    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_CT_VERDICT,
                     EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP
                 ]
 

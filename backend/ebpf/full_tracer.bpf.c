@@ -64,8 +64,9 @@ typedef signed int s32;
 #define EVENT_TYPE_GRO_IN        10
 #define EVENT_TYPE_TC_IN         11
 #define EVENT_TYPE_TC_VERDICT    12
-#define EVENT_TYPE_NAT_PRE_IN    13
-#define EVENT_TYPE_NAT_PRE_VERDICT 14
+// REMOVED: NAT_PRE events (duplicates of Conntrack)
+// #define EVENT_TYPE_NAT_PRE_IN    13
+// #define EVENT_TYPE_NAT_PRE_VERDICT 14
 #define EVENT_TYPE_CT_IN         15
 #define EVENT_TYPE_CT_VERDICT    16
 #define EVENT_TYPE_ROUTE_IN      17
@@ -936,35 +937,36 @@ int kprobe__nf_conntrack_in(struct pt_regs *ctx)
         }
     }
 
+    // REMOVED: NAT_PRE_IN emission (was duplicate of Conntrack)
     // --------------------------
     // NAT_PRE: Emit thêm NAT_PRE_IN chỉ cho PREROUTING
     // --------------------------
-    if (hooknum == NF_INET_PRE_ROUTING && evt_ct.protocol != 0) {
-        struct trace_event evt_nat = {};
-        evt_nat.timestamp = evt_ct.timestamp;
-        evt_nat.cpu_id = evt_ct.cpu_id;
-        evt_nat.pid = evt_ct.pid;
-        evt_nat.event_type = EVENT_TYPE_NAT_PRE_IN;
-        evt_nat.skb_addr = skb_addr;
-        evt_nat.hook = (u8)hooknum;
-        evt_nat.pf = pf;
-        evt_nat.func_ip = PT_REGS_IP(ctx);
-        evt_nat.verdict = 255;
-
-        // Copy packet info from CT event
-        evt_nat.protocol = evt_ct.protocol;
-        evt_nat.src_ip = evt_ct.src_ip;
-        evt_nat.dst_ip = evt_ct.dst_ip;
-        evt_nat.src_port = evt_ct.src_port;
-        evt_nat.dst_port = evt_ct.dst_port;
-        evt_nat.length = evt_ct.length;
-
-        if (!(evt_nat.src_port == 3000 || evt_nat.dst_port == 3000 ||
-              evt_nat.src_port == 5000 || evt_nat.dst_port == 5000)) {
-            read_comm_safe(evt_nat.comm, sizeof(evt_nat.comm));
-            events.perf_submit(ctx, &evt_nat, sizeof(evt_nat));
-        }
-    }
+    // if (hooknum == NF_INET_PRE_ROUTING && evt_ct.protocol != 0) {
+    //     struct trace_event evt_nat = {};
+    //     evt_nat.timestamp = evt_ct.timestamp;
+    //     evt_nat.cpu_id = evt_ct.cpu_id;
+    //     evt_nat.pid = evt_ct.pid;
+    //     evt_nat.event_type = EVENT_TYPE_NAT_PRE_IN;
+    //     evt_nat.skb_addr = skb_addr;
+    //     evt_nat.hook = (u8)hooknum;
+    //     evt_nat.pf = pf;
+    //     evt_nat.func_ip = PT_REGS_IP(ctx);
+    //     evt_nat.verdict = 255;
+    //
+    //     // Copy packet info from CT event
+    //     evt_nat.protocol = evt_ct.protocol;
+    //     evt_nat.src_ip = evt_ct.src_ip;
+    //     evt_nat.dst_ip = evt_ct.dst_ip;
+    //     evt_nat.src_port = evt_ct.src_port;
+    //     evt_nat.dst_port = evt_ct.dst_port;
+    //     evt_nat.length = evt_ct.length;
+    //
+    //     if (!(evt_nat.src_port == 3000 || evt_nat.dst_port == 3000 ||
+    //           evt_nat.src_port == 5000 || evt_nat.dst_port == 5000)) {
+    //         read_comm_safe(evt_nat.comm, sizeof(evt_nat.comm));
+    //         events.perf_submit(ctx, &evt_nat, sizeof(evt_nat));
+    //     }
+    // }
 
     return 0;
 }
@@ -1024,15 +1026,16 @@ int kretprobe__nf_conntrack_in(struct pt_regs *ctx)
     read_comm_safe(evt_ct.comm, sizeof(evt_ct.comm));
     events.perf_submit(ctx, &evt_ct, sizeof(evt_ct));
 
+    // REMOVED: NAT_PRE_VERDICT emission (was duplicate of Conntrack)
     // --------------------------
     // NAT_PRE verdict riêng (NAT_PRE_VERDICT) - CHỈ PREROUTING
     // --------------------------
-    if (hooknum == NF_INET_PRE_ROUTING) {
-        struct trace_event evt_nat = evt_ct;  // Copy từ CT event
-        evt_nat.event_type = EVENT_TYPE_NAT_PRE_VERDICT;
-        // verdict đã được map ở trên, giữ nguyên
-        events.perf_submit(ctx, &evt_nat, sizeof(evt_nat));
-    }
+    // if (hooknum == NF_INET_PRE_ROUTING) {
+    //     struct trace_event evt_nat = evt_ct;  // Copy từ CT event
+    //     evt_nat.event_type = EVENT_TYPE_NAT_PRE_VERDICT;
+    //     // verdict đã được map ở trên, giữ nguyên
+    //     events.perf_submit(ctx, &evt_nat, sizeof(evt_nat));
+    // }
 
     return 0;
 }
@@ -1045,12 +1048,7 @@ int kretprobe__nf_conntrack_in(struct pt_regs *ctx)
 // Conntrack events (EVENT_TYPE_CT_IN / EVENT_TYPE_CT_VERDICT) are now emitted
 // for ALL hooks (PREROUTING, INPUT, FORWARD, OUTPUT, POSTROUTING).
 //
-// NAT_PREROUTING events (EVENT_TYPE_NAT_PRE_IN / EVENT_TYPE_NAT_PRE_VERDICT)
-// are emitted ONLY for hooknum == NF_INET_PRE_ROUTING (0).
-//
-// Layer tracking:
-// - hooknum == PREROUTING → last_layer_map = LAYER_NAT_PREROUTING (6)
-// - other hooks → last_layer_map = LAYER_CONNTRACK (7)
+// REMOVED: NAT_PREROUTING events (were duplicates of Conntrack)
 
 //=============================================================================
 // ROUTING DECISION LAYER TRACING (08_Routing_Decision)

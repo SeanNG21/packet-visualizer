@@ -79,8 +79,9 @@ EVENT_TYPE_NF_VERDICT    = 3
 EVENT_TYPE_GRO_IN        = 10
 EVENT_TYPE_TC_IN         = 11
 EVENT_TYPE_TC_VERDICT    = 12
-EVENT_TYPE_NAT_PRE_IN    = 13
-EVENT_TYPE_NAT_PRE_VERDICT = 14
+# REMOVED: NAT_PRE events (were duplicates of Conntrack)
+# EVENT_TYPE_NAT_PRE_IN    = 13
+# EVENT_TYPE_NAT_PRE_VERDICT = 14
 EVENT_TYPE_CT_IN         = 15
 EVENT_TYPE_CT_VERDICT    = 16
 EVENT_TYPE_ROUTE_IN      = 17
@@ -185,8 +186,7 @@ EVENT_TYPE_TO_LAYER = {
     10: 'GRO',              # GRO_IN
     11: 'TC Ingress',       # TC_IN
     12: 'TC Ingress',       # TC_VERDICT
-    13: 'Conntrack',        # NAT_PRE_IN (actually Conntrack at PREROUTING hook)
-    14: 'Conntrack',        # NAT_PRE_VERDICT (Conntrack verdict)
+    # REMOVED: NAT_PRE (13, 14) - were duplicates of Conntrack
     15: 'Conntrack',        # CT_IN
     16: 'Conntrack',        # CT_VERDICT
     17: 'Routing Decision', # ROUTE_IN
