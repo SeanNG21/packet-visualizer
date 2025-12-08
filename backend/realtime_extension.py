@@ -1669,14 +1669,19 @@ def handle_stats_request():
 class SessionStatsTracker:
     """Track realtime stats for a specific trace session"""
 
-    def __init__(self, session_id: str, mode: str):
+    def __init__(self, session_id: str, mode: str, trace_filter: dict = None):
         self.session_id = session_id
         self.mode = mode
         self.start_time = time.time()
 
+        # Trace filter (5-tuple filtering)
+        self.trace_filter = trace_filter or {}
+        self.filter_enabled = any(v for v in self.trace_filter.values())
+
         # Overall stats
         self.total_packets = 0
         self.total_events = 0
+        self.filtered_events = 0  # Count of events filtered out
 
         # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic across all modes)
         self.packet_verdicts = defaultdict(int)  # verdict_name -> count (packet-level)
@@ -1746,6 +1751,53 @@ class SessionStatsTracker:
 
         # Lock for thread safety
         self.lock = threading.Lock()
+
+    def _matches_filter(self, event: Dict) -> bool:
+        """Check if event matches the trace filter
+
+        Args:
+            event: Event dictionary with keys like src_ip, dst_ip, src_port, dst_port, comm
+
+        Returns:
+            True if event matches filter (or no filter enabled), False otherwise
+        """
+        if not self.filter_enabled:
+            return True
+
+        # Check src_ip
+        if self.trace_filter.get('src_ip'):
+            if event.get('src_ip') != self.trace_filter['src_ip']:
+                return False
+
+        # Check dst_ip
+        if self.trace_filter.get('dst_ip'):
+            if event.get('dst_ip') != self.trace_filter['dst_ip']:
+                return False
+
+        # Check src_port
+        if self.trace_filter.get('src_port'):
+            try:
+                filter_port = int(self.trace_filter['src_port'])
+                if event.get('src_port') != filter_port:
+                    return False
+            except (ValueError, TypeError):
+                pass
+
+        # Check dst_port
+        if self.trace_filter.get('dst_port'):
+            try:
+                filter_port = int(self.trace_filter['dst_port'])
+                if event.get('dst_port') != filter_port:
+                    return False
+            except (ValueError, TypeError):
+                pass
+
+        # Check comm (process name)
+        if self.trace_filter.get('comm'):
+            if event.get('comm') != self.trace_filter['comm']:
+                return False
+
+        return True
 
     def get_node(self, node_name: str) -> NodeStats:
         """Get or create a node's statistics"""
@@ -1852,6 +1904,11 @@ class SessionStatsTracker:
         """Process a single event"""
         with self.lock:
             self.total_events += 1
+
+            # Apply 5-tuple filtering if enabled
+            if self.filter_enabled and not self._matches_filter(event):
+                self.filtered_events += 1
+                return  # Skip this event
 
             # Debug: Log first few events
             if self.total_events <= 5:
@@ -2263,10 +2320,13 @@ class SessionStatsTracker:
                 'mode': self.mode,
                 'total_packets': len(self.seen_packets),  # CHANGED: Use packet-level count
                 'total_events': self.total_events,
+                'filtered_events': self.filtered_events,  # Number of events filtered out
                 'uptime_seconds': uptime,
                 'packets_per_second': pps,
                 'hooks': hooks_dict,
-                'total_verdicts': total_verdicts  # CHANGED: Use node-level DROP count, packet-level ACCEPT
+                'total_verdicts': total_verdicts,  # CHANGED: Use node-level DROP count, packet-level ACCEPT
+                'trace_filter': self.trace_filter if self.filter_enabled else None,  # Active filter
+                'filter_enabled': self.filter_enabled
             }
 
             # Add multifunction-specific stats (aggregated only, no individual events)
@@ -2421,17 +2481,22 @@ class RealtimeExtension:
                 leave_room(f"session_{session_id}")
                 print(f"[WebSocket] Client left session room: session_{session_id}")
     
-    def start_session_tracking(self, session_id: str, mode: str):
+    def start_session_tracking(self, session_id: str, mode: str, trace_filter: dict = None):
         """Start tracking for a specific session using SessionStatsTracker
 
         All modes (including 'full') use their own SessionStatsTracker backend.
+
+        Args:
+            session_id: Unique session identifier
+            mode: Trace mode (nft, full, etc.)
+            trace_filter: Optional 5-tuple filter dict with keys: src_ip, dst_ip, src_port, dst_port, comm
         """
-        print(f"[DEBUG] start_session_tracking called: session_id={session_id}, mode={mode}")
+        print(f"[DEBUG] start_session_tracking called: session_id={session_id}, mode={mode}, filter={trace_filter}")
         with self.session_lock:
             if session_id not in self.session_trackers:
-                tracker = SessionStatsTracker(session_id, mode)
+                tracker = SessionStatsTracker(session_id, mode, trace_filter)
                 self.session_trackers[session_id] = tracker
-                print(f"[Session] Started tracking for session: {session_id} (mode: {mode})")
+                print(f"[Session] Started tracking for session: {session_id} (mode: {mode}, filter: {trace_filter})")
                 print(f"[DEBUG] Active session trackers: {list(self.session_trackers.keys())}")
 
                 # Start stats emission thread if not running

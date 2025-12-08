@@ -1772,7 +1772,7 @@ class SessionManager:
 
                 if self.realtime:
                     try:
-                        self.realtime.start_session_tracking(session_id, mode)
+                        self.realtime.start_session_tracking(session_id, mode, trace_filter)
                     except Exception as e:
                         print(f"[Warning] Failed to start realtime tracking: {e}")
 
