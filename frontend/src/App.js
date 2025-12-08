@@ -3,7 +3,6 @@ import { Routes, Route, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 
 import RealtimeView from './pages/RealtimeView';
-import SessionRealtimeStats from './pages/SessionRealtimeStats';
 import TraceViewer from './pages/TraceViewer';
 import NFTablesManager from './pages/NFTablesManager';
 
@@ -29,6 +28,7 @@ function Dashboard() {
       dst_ip: '',
       src_port: '',
       dst_port: '',
+      protocol: '',
       comm: ''
     }
   });
@@ -41,6 +41,8 @@ function Dashboard() {
   const [error, setError] = useState(null);
   const [activeTab, setActiveTab] = useState('sessions');
   const [selectedTraceFile, setSelectedTraceFile] = useState(null);
+  const [realtimeFilter, setRealtimeFilter] = useState(null);
+  const [autoEnableRealtime, setAutoEnableRealtime] = useState(false);
 
   useEffect(() => {
     checkHealth();
@@ -54,14 +56,11 @@ function Dashboard() {
     const interval = setInterval(() => {
       if (sessions.length > 0) {
         loadSessions();
-        if (selectedSession) {
-          loadSessionStats(selectedSession);
-        }
       }
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [sessions, selectedSession]);
+  }, [sessions]);
 
   const checkHealth = async () => {
     try {
@@ -160,6 +159,7 @@ function Dashboard() {
           dst_ip: '',
           src_port: '',
           dst_port: '',
+          protocol: '',
           comm: ''
         }
       });
@@ -269,7 +269,12 @@ function Dashboard() {
           </button>
           <button
             className={`tab ${activeTab === 'realtime' ? 'active' : ''}`}
-            onClick={() => setActiveTab('realtime')}
+            onClick={() => {
+              setActiveTab('realtime');
+              // Reset auto-enable when clicking tab directly (not from session)
+              setAutoEnableRealtime(false);
+              setRealtimeFilter(null);
+            }}
           >
             🎥 Realtime
           </button>
@@ -382,6 +387,24 @@ function Dashboard() {
                       />
                     </div>
                     <div className="form-group">
+                      <label>Protocol</label>
+                      <select
+                        className="form-select"
+                        value={newSession.trace_filter.protocol}
+                        onChange={(e) => setNewSession({
+                          ...newSession,
+                          trace_filter: {...newSession.trace_filter, protocol: e.target.value}
+                        })}
+                      >
+                        <option value="">All Protocols</option>
+                        <option value="1">ICMP</option>
+                        <option value="6">TCP</option>
+                        <option value="17">UDP</option>
+                        <option value="58">ICMPv6</option>
+                        <option value="132">SCTP</option>
+                      </select>
+                    </div>
+                    <div className="form-group">
                       <label>Process Name</label>
                       <input
                         type="text"
@@ -420,8 +443,19 @@ function Dashboard() {
                       key={session.session_id}
                       className={`session-card ${selectedSession === session.session_id ? 'selected' : ''}`}
                       onClick={() => {
+                        // When clicking session, switch to realtime tab and apply filter
+                        const filter = session.trace_filter || {
+                          src_ip: '',
+                          dst_ip: '',
+                          src_port: '',
+                          dst_port: '',
+                          protocol: '',
+                          comm: ''
+                        };
+                        setRealtimeFilter(filter);
+                        setAutoEnableRealtime(true);
+                        setActiveTab('realtime');
                         setSelectedSession(session.session_id);
-                        loadSessionStats(session.session_id);
                       }}
                     >
                       <div className="session-header">
@@ -486,205 +520,10 @@ function Dashboard() {
                 </div>
               )}
             </section>
-
-            {sessionStats && (
-              <section className="card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-                  <h2>📈 Chi tiết Session: {sessionStats.session_id}</h2>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      setSelectedSession(null);
-                      setSessionStats(null);
-                      setSessionDetailsTab('overview');
-                    }}
-                  >
-                    ✕ Đóng
-                  </button>
-                </div>
-
-                <div className="tabs" style={{ marginBottom: '1.5rem' }}>
-                  <button
-                    className={`tab ${sessionDetailsTab === 'overview' ? 'active' : ''}`}
-                    onClick={() => setSessionDetailsTab('overview')}
-                  >
-                    📋 Overview
-                  </button>
-                  <button
-                    className={`tab ${sessionDetailsTab === 'realtime' ? 'active' : ''}`}
-                    onClick={() => setSessionDetailsTab('realtime')}
-                  >
-                    📊 Realtime Stats
-                  </button>
-                  <button
-                    className={`tab ${sessionDetailsTab === 'events' ? 'active' : ''}`}
-                    onClick={() => setSessionDetailsTab('events')}
-                  >
-                    📝 Events Log
-                  </button>
-                </div>
-
-                {sessionDetailsTab === 'overview' && (
-                  <div className="details-grid">
-                    <div className="detail">
-                      <span className="detail-label">Mode</span>
-                      <span className="detail-value">
-                        <span className="badge badge-mode">{sessionStats.mode?.toUpperCase() || 'NFT'}</span>
-                      </span>
-                    </div>
-                    <div className="detail">
-                      <span className="detail-label">Status</span>
-                      <span className="detail-value">
-                        <span className={`badge ${sessionStats.running ? 'badge-running' : 'badge-stopped'}`}>
-                          {sessionStats.running ? 'Running' : 'Stopped'}
-                        </span>
-                      </span>
-                    </div>
-                    <div className="detail">
-                      <span className="detail-label">Start Time</span>
-                      <span className="detail-value">{new Date(sessionStats.start_time).toLocaleString()}</span>
-                    </div>
-                    <div className="detail">
-                      <span className="detail-label">Uptime</span>
-                      <span className="detail-value">{formatDuration(sessionStats.uptime_seconds)}</span>
-                    </div>
-                    <div className="detail">
-                      <span className="detail-label">Total Events</span>
-                      <span className="detail-value">
-                        {sessionStats.realtime_stats?.total_events?.toLocaleString() || sessionStats.total_events?.toLocaleString() || 0}
-                      </span>
-                    </div>
-                    <div className="detail">
-                      <span className="detail-label">Events/Second</span>
-                      <span className="detail-value">
-                        {sessionStats.realtime_stats?.events_per_second?.toFixed(1) || sessionStats.events_per_second || 0}
-                      </span>
-                    </div>
-
-                    {/* NEW: Display Filter Info */}
-                    {sessionStats.filter_enabled && (
-                      <>
-                        <div className="detail" style={{gridColumn: '1 / -1', marginTop: '1rem'}}>
-                          <div style={{
-                            padding: '1rem',
-                            background: 'linear-gradient(135deg, #fff3cd 0%, #ffe69c 100%)',
-                            borderRadius: '8px',
-                            border: '2px solid #ffc107'
-                          }}>
-                            <div style={{ marginBottom: '0.75rem', fontWeight: '600', color: '#856404' }}>
-                              🎯 Trace Filter Active
-                            </div>
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem', fontSize: '0.9rem' }}>
-                              {sessionStats.trace_filter?.src_ip && (
-                                <div>
-                                  <strong>Source IP:</strong> {sessionStats.trace_filter.src_ip}
-                                </div>
-                              )}
-                              {sessionStats.trace_filter?.dst_ip && (
-                                <div>
-                                  <strong>Dest IP:</strong> {sessionStats.trace_filter.dst_ip}
-                                </div>
-                              )}
-                              {sessionStats.trace_filter?.src_port && (
-                                <div>
-                                  <strong>Source Port:</strong> {sessionStats.trace_filter.src_port}
-                                </div>
-                              )}
-                              {sessionStats.trace_filter?.dst_port && (
-                                <div>
-                                  <strong>Dest Port:</strong> {sessionStats.trace_filter.dst_port}
-                                </div>
-                              )}
-                              {sessionStats.trace_filter?.comm && (
-                                <div>
-                                  <strong>Process:</strong> {sessionStats.trace_filter.comm}
-                                </div>
-                              )}
-                            </div>
-                            {sessionStats.filtered_events !== undefined && (
-                              <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid #ffc107', color: '#666' }}>
-                                <strong>{sessionStats.filtered_events.toLocaleString()}</strong> events filtered out
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {sessionStats.mode === 'nft' && (
-                      <>
-                        <div className="detail">
-                          <span className="detail-label">Active SKBs</span>
-                          <span className="detail-value">{sessionStats.active_skbs}</span>
-                        </div>
-                        <div className="detail">
-                          <span className="detail-label">Completed SKBs</span>
-                          <span className="detail-value">{sessionStats.completed_skbs}</span>
-                        </div>
-                      </>
-                    )}
-
-                    {sessionStats.realtime_stats && (
-                      <div className="detail" style={{gridColumn: '1 / -1', marginTop: '1rem'}}>
-                        <div style={{ 
-                          padding: '1rem', 
-                          background: 'linear-gradient(135deg, #e8f4f8 0%, #d4e8f0 100%)',
-                          borderRadius: '8px',
-                          border: '2px solid #667eea'
-                        }}>
-                          <div style={{ marginBottom: '0.75rem', fontWeight: '600', color: '#667eea' }}>
-                            💡 Realtime Stats Available
-                          </div>
-                          <p style={{ margin: 0, color: '#666', fontSize: '0.9rem' }}>
-                            Click tab <strong>"Realtime Stats"</strong> để xem live graph, hook flow, và packet distribution!
-                          </p>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {sessionDetailsTab === 'realtime' && (
-                  <div>
-                    {sessionStats.realtime_stats || health?.realtime_available ? (
-                      <SessionRealtimeStats sessionId={sessionStats.session_id} />
-                    ) : (
-                      <div style={{ textAlign: 'center', padding: '3rem', background: '#f8f9fa', borderRadius: '12px' }}>
-                        <h3 style={{ color: '#dc3545', marginBottom: '1rem' }}>⚠️ Realtime Stats Không Khả Dụng</h3>
-                        <p style={{ color: '#666', marginBottom: '0.5rem' }}>
-                          Session này không có realtime stats.
-                        </p>
-                        <p style={{ color: '#666', fontSize: '0.9rem' }}>
-                          Đảm bảo backend đang chạy <code>app_with_realtime.py</code> và SocketIO được bật.
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {sessionDetailsTab === 'events' && (
-                  <div style={{ textAlign: 'center', padding: '3rem', background: '#f8f9fa', borderRadius: '12px' }}>
-                    <h3 style={{ color: '#667eea', marginBottom: '1rem' }}>📝 Events Log</h3>
-                    <p style={{ color: '#666', marginBottom: '1.5rem' }}>
-                      Detailed events sẽ có trong file JSON khi stop session.
-                    </p>
-                    <p style={{ color: '#999', fontSize: '0.9rem', marginBottom: '1rem' }}>
-                      Recent events (last 50) có thể xem trong tab Realtime Stats.
-                    </p>
-                    <button
-                      className="btn btn-primary"
-                      onClick={() => setSessionDetailsTab('realtime')}
-                    >
-                      📊 View Realtime Stats
-                    </button>
-                  </div>
-                )}
-              </section>
-            )}
           </>
         )}
 
-        {activeTab === 'realtime' && <RealtimeView />}
+        {activeTab === 'realtime' && <RealtimeView initialFilter={realtimeFilter} autoEnable={autoEnableRealtime} />}
 
         {activeTab === 'discovery' && (
           <>

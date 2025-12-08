@@ -11,6 +11,9 @@ import { PIPELINE_DEFINITIONS } from '../constants/pipeline';
 const API_BASE = process.env.REACT_APP_API_BASE || 'http://localhost:5000/api';
 const SOCKET_URL = process.env.REACT_APP_SOCKET_URL || 'http://localhost:5000';
 
+// Global socket instance - persistent across component mount/unmount
+let globalSocket = null;
+
 function getDropRateColor(dropRate) {
   if (dropRate <= 1) {
     return { bg: 'rgba(40, 167, 69, 0.1)', border: '#28a745', text: '#28a745' };
@@ -21,7 +24,7 @@ function getDropRateColor(dropRate) {
   }
 }
 
-function RealtimeView() {
+function RealtimeView({ initialFilter = null, autoEnable = false }) {
   const [enabled, setEnabled] = useState(false);
   const [connected, setConnected] = useState(false);
   const [stats, setStats] = useState(null);
@@ -32,43 +35,55 @@ function RealtimeView() {
     dst_ip: '',
     src_port: '',
     dst_port: '',
+    protocol: '',
     comm: ''
   });
 
-  const socketRef = useRef(null);
+  const autoEnableProcessed = useRef(false);
 
   useEffect(() => {
-    const socket = io(SOCKET_URL, {
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionDelay: 1000,
-      reconnectionAttempts: 5
-    });
+    // Reuse existing global socket or create new one
+    if (!globalSocket) {
+      console.log('[Realtime] Creating new global WebSocket connection');
+      globalSocket = io(SOCKET_URL, {
+        transports: ['websocket', 'polling'],
+        reconnection: true,
+        reconnectionDelay: 1000,
+        reconnectionAttempts: 5
+      });
 
-    socket.on('connect', () => {
-      console.log('[Realtime] Connected to WebSocket');
-      setConnected(true);
-      loadStats();
-    });
+      globalSocket.on('connect', () => {
+        console.log('[Realtime] Connected to WebSocket');
+        setConnected(true);
+        loadStats();
+      });
 
-    socket.on('disconnect', () => {
-      console.log('[Realtime] Disconnected from WebSocket');
-      setConnected(false);
-    });
+      globalSocket.on('disconnect', () => {
+        console.log('[Realtime] Disconnected from WebSocket');
+        setConnected(false);
+      });
 
-    socket.on('stats_update', (stats) => {
-      console.log('[Realtime] Received stats_update:', stats);
-      setStats(stats);
-    });
+      globalSocket.on('stats_update', (stats) => {
+        // console.log('[Realtime] Received stats_update:', stats);
+        setStats(stats);
+      });
 
-    socket.on('status', (status) => {
-      setEnabled(status.enabled);
-    });
+      globalSocket.on('status', (status) => {
+        setEnabled(status.enabled);
+      });
+    } else {
+      console.log('[Realtime] Reusing existing global WebSocket connection');
+      // Check current connection state
+      if (globalSocket.connected) {
+        setConnected(true);
+        loadStats();
+      }
+    }
 
-    socketRef.current = socket;
-
+    // DON'T disconnect on unmount - keep socket alive for background tracing
+    // Socket will only disconnect when browser closes or realtime is disabled
     return () => {
-      socket.disconnect();
+      console.log('[Realtime] Component unmounting but keeping WebSocket connected for background tracing');
     };
   }, []);
 
@@ -78,6 +93,33 @@ function RealtimeView() {
       return () => clearInterval(interval);
     }
   }, [enabled, connected]);
+
+  // Handle initialFilter and autoEnable from session click
+  useEffect(() => {
+    if (initialFilter && !autoEnableProcessed.current) {
+      console.log('[Realtime] Applying filter from session:', initialFilter);
+      setTraceFilter(initialFilter);
+
+      if (autoEnable && connected && !enabled) {
+        autoEnableProcessed.current = true;
+        // Auto-enable realtime with filter
+        setLoading(true);
+        axios.post(`${API_BASE}/realtime/enable`, {
+          trace_filter: initialFilter
+        })
+        .then(() => {
+          setEnabled(true);
+          loadStats();
+        })
+        .catch((err) => {
+          setError(err.response?.data?.error || 'Failed to enable realtime');
+        })
+        .finally(() => {
+          setLoading(false);
+        });
+      }
+    }
+  }, [initialFilter, autoEnable, connected, enabled]);
 
   const loadStats = async () => {
     try {
@@ -95,9 +137,58 @@ function RealtimeView() {
 
     try {
       if (enabled) {
+        // Disable realtime tracing (backend stops emitting)
         await axios.post(`${API_BASE}/realtime/disable`);
         setEnabled(false);
+
+        // Keep socket connected but idle - backend won't emit when disabled
+        // This prevents race condition where socket disconnects while backend is mid-emission
+        console.log('[Realtime] Disabled - socket stays connected but idle');
       } else {
+        // Ensure socket is connected before enabling
+        if (!globalSocket || !globalSocket.connected) {
+          console.log('[Realtime] Reconnecting socket before enable');
+          // Recreate socket if it was destroyed
+          if (!globalSocket) {
+            globalSocket = io(SOCKET_URL, {
+              transports: ['websocket', 'polling'],
+              reconnection: true,
+              reconnectionDelay: 1000,
+              reconnectionAttempts: 5
+            });
+
+            globalSocket.on('connect', () => {
+              console.log('[Realtime] Connected to WebSocket');
+              setConnected(true);
+            });
+
+            globalSocket.on('disconnect', () => {
+              console.log('[Realtime] Disconnected from WebSocket');
+              setConnected(false);
+            });
+
+            globalSocket.on('stats_update', (stats) => {
+              setStats(stats);
+            });
+
+            globalSocket.on('status', (status) => {
+              setEnabled(status.enabled);
+            });
+          } else {
+            globalSocket.connect();
+          }
+
+          // Wait for connection
+          await new Promise((resolve) => {
+            if (globalSocket.connected) {
+              resolve();
+            } else {
+              globalSocket.once('connect', resolve);
+              setTimeout(resolve, 2000); // Timeout after 2s
+            }
+          });
+        }
+
         // Send filter when enabling
         await axios.post(`${API_BASE}/realtime/enable`, {
           trace_filter: traceFilter
@@ -233,6 +324,27 @@ function RealtimeView() {
                   fontSize: '0.9rem'
                 }}
               />
+            </div>
+            <div className="form-group">
+              <label style={{display: 'block', marginBottom: '0.5rem', fontWeight: '500'}}>Protocol</label>
+              <select
+                value={traceFilter.protocol}
+                onChange={(e) => setTraceFilter({...traceFilter, protocol: e.target.value})}
+                style={{
+                  width: '100%',
+                  padding: '0.5rem',
+                  border: '1px solid #ddd',
+                  borderRadius: '4px',
+                  fontSize: '0.9rem'
+                }}
+              >
+                <option value="">All Protocols</option>
+                <option value="1">ICMP</option>
+                <option value="6">TCP</option>
+                <option value="17">UDP</option>
+                <option value="58">ICMPv6</option>
+                <option value="132">SCTP</option>
+              </select>
             </div>
             <div className="form-group">
               <label style={{display: 'block', marginBottom: '0.5rem', fontWeight: '500'}}>Process Name</label>

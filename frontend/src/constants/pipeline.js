@@ -17,7 +17,6 @@ export const PIPELINE_DEFINITIONS = {
       { name: 'TC Ingress', icon: '🚦', color: '#01579b' },
       { name: 'Netfilter PREROUTING', icon: '🔧', color: '#006064' },
       { name: 'Conntrack', icon: '🔗', color: '#00838f' },
-      { name: 'NAT PREROUTING', icon: '🔀', color: '#0097a7' },
       { name: 'Routing Decision', icon: '🗺️', color: '#00acc1' },
     ],
     branches: {
@@ -37,7 +36,6 @@ export const PIPELINE_DEFINITIONS = {
     { name: 'TCP/UDP Output', icon: '📤', color: '#43a047' },
     { name: 'Netfilter OUTPUT', icon: '🛡️', color: '#388e3c' },
     { name: 'Routing Lookup', icon: '🗺️', color: '#2e7d32' },
-    { name: 'NAT POSTROUTING', icon: '⚙️', color: '#558b2f' },
     { name: 'TC Egress', icon: '🚦', color: '#689f38' },
     { name: 'Driver TX', icon: '🚗', color: '#7cb342' },
   ]

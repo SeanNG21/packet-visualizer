@@ -38,7 +38,7 @@ from pipeline_model import (
     # Event types (INBOUND)
     EVENT_TYPE_FUNCTION_CALL, EVENT_TYPE_NFT_CHAIN, EVENT_TYPE_NFT_RULE,
     EVENT_TYPE_NF_VERDICT, EVENT_TYPE_GRO_IN, EVENT_TYPE_TC_IN,
-    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_IN, EVENT_TYPE_NAT_PRE_VERDICT,
+    EVENT_TYPE_TC_VERDICT,
     EVENT_TYPE_CT_IN, EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_IN,
     EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_IN, EVENT_TYPE_TCP_DROP,
     EVENT_TYPE_UDP_IN, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_TCP_IN,
@@ -501,11 +501,11 @@ class RealtimeStats:
         self.pipelines: Dict[str, PipelineStats] = {
             'Inbound': PipelineStats(active_nodes={
                 'GRO', 'TC Ingress', 'IP Receive',
-                'Netfilter PREROUTING', 'Conntrack', 'NAT PREROUTING', 'Routing Decision'
+                'Netfilter PREROUTING', 'Conntrack', 'Routing Decision'
             }),
             'Outbound': PipelineStats(active_nodes={
                 'Application', 'TCP/UDP Output', 'Netfilter OUTPUT',
-                'Routing Lookup', 'NAT POSTROUTING', 'TC Egress', 'Driver TX'
+                'Routing Lookup', 'TC Egress', 'Driver TX'
             }),
             'Local Delivery': PipelineStats(active_nodes={
                 'Netfilter INPUT', 'TCP/UDP', 'Socket'
@@ -581,9 +581,9 @@ class RealtimeStats:
                 self.skb_state[skb_addr]['has_rule_eval'] = True
             return
 
-        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, NAT_PRE_VERDICT, etc.)
+        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, CT_VERDICT, etc.)
         # Đếm BOTH accept AND drop verdicts
-        if event_type in [EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT,
+        if event_type in [EVENT_TYPE_TC_VERDICT,
                           EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
                           EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
             key = (skb_addr, verdict_name)
@@ -745,6 +745,15 @@ class RealtimeStats:
             except (ValueError, TypeError):
                 pass
 
+        # Check protocol
+        if self.trace_filter.get('protocol'):
+            try:
+                filter_protocol = int(self.trace_filter['protocol'])
+                if event.protocol != filter_protocol:
+                    return False
+            except (ValueError, TypeError):
+                pass
+
         # Check comm (process name)
         if self.trace_filter.get('comm'):
             if event.comm != self.trace_filter['comm']:
@@ -830,7 +839,7 @@ class RealtimeStats:
             verdict_to_count = None
             if event.event_type == EVENT_TYPE_NFT_RULE:
                 verdict_to_count = event.verdict_name
-            elif event.event_type in [EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT,
+            elif event.event_type in [EVENT_TYPE_TC_VERDICT,
                                        EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
                                        EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
                 # For layer-specific verdict events, also pass verdict to NodeStats
@@ -1060,11 +1069,11 @@ class RealtimeStats:
             self.pipelines = {
                 'Inbound': PipelineStats(active_nodes={
                     'GRO', 'TC Ingress',
-                    'Netfilter PREROUTING', 'Conntrack', 'NAT PREROUTING', 'Routing Decision'
+                    'Netfilter PREROUTING', 'Conntrack', 'Routing Decision'
                 }),
                 'Outbound': PipelineStats(active_nodes={
                     'Application', 'TCP/UDP Output', 'Netfilter OUTPUT',
-                    'Routing Lookup', 'NAT POSTROUTING', 'TC Egress', 'Driver TX'
+                    'Routing Lookup', 'TC Egress', 'Driver TX'
                 }),
                 'Local Delivery': PipelineStats(active_nodes={
                     'Netfilter INPUT', 'TCP/UDP', 'Socket'
@@ -1478,8 +1487,13 @@ class RealtimeTracer:
 
         self.running = False
 
+        # Wait for threads to finish current iteration (max 2 seconds)
+        # This prevents race condition with socket disconnection
+        print("[*] Stopping tracer threads...")
+        time.sleep(0.5)  # Give threads time to see running=False and exit cleanly
+
         # MEMORY LEAK FIX: Aggressive cleanup
-        print("[*] Stopping tracer and cleaning up memory...")
+        print("[*] Cleaning up memory...")
 
         # Flush last metrics bucket before cleanup (IMPORTANT: must happen before stats.reset())
         if self.bucket_manager and self.flask_app:
@@ -1493,6 +1507,23 @@ class RealtimeTracer:
         # Clear all stats before BPF cleanup
         self.func_name_cache.clear()
         self.stats.reset()
+
+        # Cleanup alert engine
+        if hasattr(self, 'alert_engine') and self.alert_engine:
+            try:
+                # Clear alert history
+                if hasattr(self.alert_engine, 'recent_alerts'):
+                    self.alert_engine.recent_alerts.clear()
+                self.alert_engine = None
+            except:
+                pass
+
+        # Cleanup bucket manager
+        if hasattr(self, 'bucket_manager') and self.bucket_manager:
+            try:
+                self.bucket_manager = None
+            except:
+                pass
 
         # Cleanup BPF resources
         if self.bpf:
@@ -1800,11 +1831,11 @@ class SessionStatsTracker:
         self.pipelines: Dict[str, PipelineStats] = {
             'Inbound': PipelineStats(active_nodes={
                 'GRO', 'TC Ingress', 'IP Receive',
-                'Netfilter PREROUTING', 'Conntrack', 'NAT PREROUTING', 'Routing Decision'
+                'Netfilter PREROUTING', 'Conntrack', 'Routing Decision'
             }),
             'Outbound': PipelineStats(active_nodes={
                 'Application', 'TCP/UDP Output', 'Netfilter OUTPUT',
-                'Routing Lookup', 'NAT POSTROUTING', 'TC Egress', 'Driver TX'
+                'Routing Lookup', 'TC Egress', 'Driver TX'
             }),
             'Local Delivery': PipelineStats(active_nodes={
                 'Netfilter INPUT', 'TCP/UDP', 'Socket'
@@ -1861,6 +1892,15 @@ class SessionStatsTracker:
             try:
                 filter_port = int(self.trace_filter['dst_port'])
                 if event.get('dst_port') != filter_port:
+                    return False
+            except (ValueError, TypeError):
+                pass
+
+        # Check protocol
+        if self.trace_filter.get('protocol'):
+            try:
+                filter_protocol = int(self.trace_filter['protocol'])
+                if event.get('protocol') != filter_protocol:
                     return False
             except (ValueError, TypeError):
                 pass
@@ -1933,9 +1973,9 @@ class SessionStatsTracker:
                 self.skb_state[skb_addr]['has_rule_eval'] = True
             return
 
-        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, NAT_PRE_VERDICT, etc.)
+        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, CT_VERDICT, etc.)
         # Đếm BOTH accept AND drop verdicts
-        if event_type in [EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT,
+        if event_type in [EVENT_TYPE_TC_VERDICT,
                           EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
                           EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
             key = (skb_addr, verdict_name)
@@ -2481,12 +2521,16 @@ class RealtimeExtension:
         
         print("[*] RealtimeExtension initialized")
     
-    def enable(self) -> bool:
-        """Enable realtime tracing"""
+    def enable(self, trace_filter: dict = None) -> bool:
+        """Enable realtime tracing with optional filter
+
+        Args:
+            trace_filter: Optional 6-tuple filter dict (src_ip, dst_ip, src_port, dst_port, protocol, comm)
+        """
         if self.tracer and self.tracer.running:
             return True
 
-        self.tracer = RealtimeTracer(self.socketio)
+        self.tracer = RealtimeTracer(self.socketio, trace_filter=trace_filter)
 
         # Pass flask app to enable metrics bucket manager
         if self.tracer.start(flask_app=self.app):
@@ -2649,8 +2693,18 @@ def add_realtime_routes(app: Flask, realtime: RealtimeExtension):
     @app.route('/api/realtime/enable', methods=['POST'])
     def enable_realtime_compat():
         try:
-            if realtime.enable():
-                return jsonify({'status': 'enabled'})
+            # Get trace_filter from request body (optional)
+            data = request.json or {}
+            trace_filter = data.get('trace_filter', {})
+
+            print(f"[Realtime] Enabling with filter: {trace_filter}")
+
+            if realtime.enable(trace_filter=trace_filter):
+                return jsonify({
+                    'status': 'enabled',
+                    'filter_enabled': realtime.tracer.stats.filter_enabled if realtime.tracer else False,
+                    'trace_filter': realtime.tracer.stats.trace_filter if realtime.tracer else {}
+                })
             else:
                 return jsonify({'error': 'Failed to start realtime tracer'}), 500
         except Exception as e:

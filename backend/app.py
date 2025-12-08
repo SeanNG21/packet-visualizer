@@ -33,7 +33,7 @@ from pipeline_model import (
     # Event types (INBOUND)
     EVENT_TYPE_FUNCTION_CALL, EVENT_TYPE_NFT_CHAIN, EVENT_TYPE_NFT_RULE,
     EVENT_TYPE_NF_VERDICT, EVENT_TYPE_GRO_IN, EVENT_TYPE_TC_IN,
-    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_IN, EVENT_TYPE_NAT_PRE_VERDICT,
+    EVENT_TYPE_TC_VERDICT,
     EVENT_TYPE_CT_IN, EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_IN,
     EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_IN, EVENT_TYPE_TCP_DROP,
     EVENT_TYPE_UDP_IN, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_TCP_IN,
@@ -942,6 +942,7 @@ class TraceSession:
             'dst_ip': '10.0.0.1',
             'src_port': 12345,
             'dst_port': 80,
+            'protocol': 6,  # TCP (1=ICMP, 6=TCP, 17=UDP, 58=ICMPv6, 132=SCTP)
             'comm': 'curl'
         }
         Returns True if filter disabled or event matches.
@@ -977,6 +978,12 @@ class TraceSession:
         if self.trace_filter.get('dst_port'):
             event_dst_port = event.dst_port if hasattr(event, 'dst_port') else 0
             if event_dst_port != int(self.trace_filter['dst_port']):
+                return False
+
+        # Check protocol
+        if self.trace_filter.get('protocol'):
+            event_protocol = event.protocol if hasattr(event, 'protocol') else 0
+            if event_protocol != int(self.trace_filter['protocol']):
                 return False
 
         # Check comm (process name)
@@ -1235,6 +1242,22 @@ class TraceSession:
                 'Inbound': defaultdict(int),
                 'Outbound': defaultdict(int)
             }
+            # Clear verdict and drop tracking
+            self.nft_verdicts.clear()
+            self.layer_verdicts.clear()
+            self.drops_by_layer.clear()
+            self.func_id_to_name.clear()
+            self.functions = []
+
+        # Cleanup session engine if exists
+        if hasattr(self, 'session_engine') and self.session_engine:
+            try:
+                # Close any open log files
+                if hasattr(self.session_engine, '_log_file'):
+                    self.session_engine._log_file.close()
+                self.session_engine = None
+            except:
+                pass
 
         if self.bpf_nft:
             try:
@@ -1475,8 +1498,6 @@ class TraceSession:
                         EVENT_TYPE_GRO_IN: 'dev_gro_receive',
                         EVENT_TYPE_TC_IN: 'tcf_classify',
                         EVENT_TYPE_TC_VERDICT: 'tcf_classify',
-                        EVENT_TYPE_NAT_PRE_IN: 'nf_conntrack_in',
-                        EVENT_TYPE_NAT_PRE_VERDICT: 'nf_conntrack_in',
                         EVENT_TYPE_CT_IN: 'nf_conntrack_in',
                         EVENT_TYPE_CT_VERDICT: 'nf_conntrack_in',
                         EVENT_TYPE_ROUTE_IN: 'ip_route_input_noref',
@@ -1496,12 +1517,12 @@ class TraceSession:
                 self.events_by_func[func_name] += 1
 
                 # CRITICAL: Only VERDICT events have verdicts, IN events don't!
-                # Verdict events: TC_VERDICT, NAT_PRE_VERDICT, CT_VERDICT, ROUTE_VERDICT,
+                # Verdict events: TC_VERDICT, CT_VERDICT, ROUTE_VERDICT,
                 #                 TCP_DROP, UDP_DROP, SOCK_DROP
-                # IN events: GRO_IN, TC_IN, NAT_PRE_IN, CT_IN, ROUTE_IN,
+                # IN events: GRO_IN, TC_IN, CT_IN, ROUTE_IN,
                 #           TCP_IN, UDP_IN, SOCK_TCP_IN, SOCK_UDP_IN
                 is_verdict_event = event.event_type in [
-                    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT, EVENT_TYPE_CT_VERDICT,
+                    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_CT_VERDICT,
                     EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP
                 ]
 
@@ -1714,7 +1735,9 @@ class TraceSession:
             })
 
         if self.mode in ['nft', 'full']:
-            drops = sum(1 for t in self.completed_traces if t.final_verdict == 0)
+            # Packets Dropped = DROP (0) + STOLEN (2)
+            drops = sum(1 for t in self.completed_traces if t.final_verdict in [0, 2])
+            # Packets Accepted = ACCEPT (1) only
             accepts = sum(1 for t in self.completed_traces if t.final_verdict == 1)
             summary['statistics'].update({
                 'packets_dropped': drops,
@@ -1740,7 +1763,9 @@ class TraceSession:
                 'functions_traced': len(self.functions) if self.mode == 'full' else 0,
                 'functions_hit': len(self.events_by_func) if self.mode == 'full' else 0,
                 'start_time': self.start_time.isoformat(),
-                'uptime_seconds': (datetime.now() - self.start_time).total_seconds()
+                'uptime_seconds': (datetime.now() - self.start_time).total_seconds(),
+                'filter_enabled': self.filter_enabled,
+                'trace_filter': self.trace_filter if self.filter_enabled else None
             }
 
             if self.mode == 'full':
@@ -1775,11 +1800,12 @@ class SessionManager:
             if session.start():
                 self.sessions[session_id] = session
 
-                if self.realtime:
-                    try:
-                        self.realtime.start_session_tracking(session_id, mode, trace_filter)
-                    except Exception as e:
-                        print(f"[Warning] Failed to start realtime tracking: {e}")
+                # REMOVED: Session realtime stats (use global realtime trace instead)
+                # if self.realtime:
+                #     try:
+                #         self.realtime.start_session_tracking(session_id, mode, trace_filter)
+                #     except Exception as e:
+                #         print(f"[Warning] Failed to start realtime tracking: {e}")
 
                 return True
             return False
@@ -1792,11 +1818,12 @@ class SessionManager:
             output_path = session.stop()
             del self.sessions[session_id]
 
-            if self.realtime:
-                try:
-                    self.realtime.stop_session_tracking(session_id)
-                except Exception as e:
-                    print(f"[Warning] Failed to stop realtime tracking: {e}")
+            # REMOVED: Session realtime stats (use global realtime trace instead)
+            # if self.realtime:
+            #     try:
+            #         self.realtime.stop_session_tracking(session_id)
+            #     except Exception as e:
+            #         print(f"[Warning] Failed to stop realtime tracking: {e}")
 
             return output_path
 
