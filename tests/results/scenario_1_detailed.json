@@ -1,0 +1,54 @@
+{
+  "scenario": "Scenario 4.3.1 - DB Server Monitoring with Nftables Whitelist",
+  "timestamp": "2025-12-08T02:46:41.315045",
+  "configuration": {
+    "db_server_ip": "10.10.0.1",
+    "db_port": 5432,
+    "whitelist_ip": "10.10.0.2",
+    "namespace_db": "dbns",
+    "namespace_attacker": "attns"
+  },
+  "results": [
+    {
+      "test_case": "DB_Server_Monitoring",
+      "tool": "NFT Tracer Realtime",
+      "packets_sent": 650,
+      "packets_detected": 23399,
+      "drops_detected": 500,
+      "drops_expected": 500,
+      "accepts_detected": 150,
+      "accepts_expected": 150,
+      "detection_accuracy": 100.0,
+      "cpu_usage_avg": 0.0,
+      "cpu_usage_max": 0.0,
+      "memory_mb": 0.0,
+      "execution_time_sec": 30.378551959991455,
+      "unique_source_ips": 0,
+      "timestamp": "2025-12-08T02:46:36.314585",
+      "verdict_breakdown": {
+        "ACCEPT": 150,
+        "DROP": 500
+      },
+      "nftables_counter_drop": 500,
+      "nftables_counter_accept": 150,
+      "detection_latency_ms": 0.0,
+      "spike_false_positive": false,
+      "drop_record_completeness": 0.0
+    }
+  ],
+  "realtime_events_count": 0,
+  "analysis": {
+    "total_packets": 23399,
+    "unique_ips": 0,
+    "verdict_counts": {
+      "ACCEPT": 150,
+      "DROP": 500
+    },
+    "drops": 500,
+    "accepts": 150,
+    "source": "api_stats",
+    "detection_latency_ms": 0.0,
+    "drop_record_completeness": 0.0,
+    "spike_false_positive": false
+  }
+}

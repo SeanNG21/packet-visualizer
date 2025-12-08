@@ -1,82 +1,248 @@
-[
-  {
-    "test_name": "Baseline",
-    "ruleset_size": 0,
-    "tool": "No Tracing",
-    "throughput_mbps": 100.0332000845992,
-    "throughput_loss_percent": 0.0,
-    "latency_p50_us": 45.0,
-    "latency_p99_us": 91.8,
-    "latency_max_us": 60.0,
-    "packet_loss_percent": 0.0,
-    "cpu_usage_percent": 2.8499999999999996,
-    "memory_mb": 6185.52734375,
-    "context_switches_per_sec": 7275,
-    "duration_sec": 13.276111841201782,
-    "timestamp": "2025-11-24T22:46:45.922709"
+{
+  "scenario": "K\u1ecbch b\u1ea3n 4.3.2 - Gi\u00e1m s\u00e1t Server Bi\u00ean v\u1edbi Nftables",
+  "description": "Edge Firewall monitoring with layer metrics, false allow detection, and policy gap analysis",
+  "timestamp": "2025-12-08T14:38:14.933191",
+  "configuration": {
+    "edge_ip": "10.20.0.1",
+    "client_ip": "10.20.0.2",
+    "attacker_ip": "10.20.0.3",
+    "admin_ip": "10.20.0.10"
   },
-  {
-    "test_name": "Simple Ruleset (10 rules)",
-    "ruleset_size": 10,
-    "tool": "No Tracing",
-    "throughput_mbps": 100.03295000459994,
-    "throughput_loss_percent": 0.0002499970000462323,
-    "latency_p50_us": 55.0,
-    "latency_p99_us": 110.8,
-    "latency_max_us": 72.0,
-    "packet_loss_percent": 0.0,
-    "cpu_usage_percent": 2.55,
-    "memory_mb": 6110.216796875,
-    "context_switches_per_sec": 5831,
-    "duration_sec": 13.27155876159668,
-    "timestamp": "2025-11-24T22:47:08.308355"
-  },
-  {
-    "test_name": "Simple Ruleset (10 rules)",
-    "ruleset_size": 10,
-    "tool": "NFT Tracer",
-    "throughput_mbps": 100.0335401954048,
-    "throughput_loss_percent": -0.00033999792599630647,
-    "latency_p50_us": 57.0,
-    "latency_p99_us": 116.4,
-    "latency_max_us": 104.0,
-    "packet_loss_percent": 0.0,
-    "cpu_usage_percent": 6.5,
-    "memory_mb": 6943.58203125,
-    "context_switches_per_sec": 11936,
-    "duration_sec": 13.264132499694824,
-    "timestamp": "2025-11-24T22:47:29.472877"
-  },
-  {
-    "test_name": "Complex Ruleset (100 rules)",
-    "ruleset_size": 99,
-    "tool": "No Tracing",
-    "throughput_mbps": 100.03297001095386,
-    "throughput_loss_percent": 0.0002299972860471236,
-    "latency_p50_us": 101.0,
-    "latency_p99_us": 217.10000000000002,
-    "latency_max_us": 151.0,
-    "packet_loss_percent": 0.0,
-    "cpu_usage_percent": 6.0,
-    "memory_mb": 7634.533203125,
-    "context_switches_per_sec": 9533,
-    "duration_sec": 13.281548261642456,
-    "timestamp": "2025-11-24T22:48:08.847709"
-  },
-  {
-    "test_name": "Complex Ruleset (100 rules)",
-    "ruleset_size": 99,
-    "tool": "NFT Tracer",
-    "throughput_mbps": 100.03355019869882,
-    "throughput_loss_percent": -0.00034999790001892473,
-    "latency_p50_us": 73.0,
-    "latency_p99_us": 181.0,
-    "latency_max_us": 167.0,
-    "packet_loss_percent": 0.0,
-    "cpu_usage_percent": 8.399999999999999,
-    "memory_mb": 8425.630859375,
-    "context_switches_per_sec": 14606,
-    "duration_sec": 13.264130115509033,
-    "timestamp": "2025-11-24T22:48:30.110997"
-  }
-]
+  "results": [
+    {
+      "test_case": "Edge_Firewall_Analysis",
+      "tool": "NFT Tracer Realtime",
+      "total_traffic_sent": 350,
+      "total_packets_detected": 0,
+      "packet_mapped_ratio": 0.0,
+      "layer_distribution": {
+        "nic": {
+          "total": 0,
+          "dropped": 0,
+          "accepted": 0,
+          "other": 0
+        },
+        "netfilter": {
+          "total": 0,
+          "dropped": 0,
+          "accepted": 0,
+          "other": 0
+        },
+        "conntrack": {
+          "total": 0,
+          "dropped": 0,
+          "accepted": 0,
+          "other": 0
+        },
+        "application": {
+          "total": 0,
+          "dropped": 0,
+          "accepted": 0,
+          "other": 0
+        }
+      },
+      "verdict_distribution": {},
+      "verdict_distribution_percent": {},
+      "rule_stats": [
+        {
+          "rule_id": 1,
+          "chain": "prerouting",
+          "rule_text": "meta nftrace set 1",
+          "packets": 381,
+          "bytes": 0,
+          "verdict": "CONTINUE",
+          "is_redundant": false,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 2,
+          "chain": "input",
+          "rule_text": "ct state established,related accept",
+          "packets": 0,
+          "bytes": 0,
+          "verdict": "ACCEPT",
+          "is_redundant": true,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 3,
+          "chain": "input",
+          "rule_text": "iif lo accept",
+          "packets": 0,
+          "bytes": 0,
+          "verdict": "ACCEPT",
+          "is_redundant": true,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 4,
+          "chain": "input",
+          "rule_text": "ip protocol icmp accept",
+          "packets": 50,
+          "bytes": 0,
+          "verdict": "ACCEPT",
+          "is_redundant": false,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 5,
+          "chain": "input",
+          "rule_text": "ip saddr 10.20.0.2 tcp dport 80 accept",
+          "packets": 0,
+          "bytes": 0,
+          "verdict": "ACCEPT",
+          "is_redundant": true,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 6,
+          "chain": "input",
+          "rule_text": "ip saddr 10.20.0.10 tcp dport 22 accept",
+          "packets": 20,
+          "bytes": 0,
+          "verdict": "ACCEPT",
+          "is_redundant": false,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 7,
+          "chain": "input",
+          "rule_text": "tcp dport 443 accept",
+          "packets": 280,
+          "bytes": 0,
+          "verdict": "ACCEPT",
+          "is_redundant": false,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 8,
+          "chain": "input",
+          "rule_text": "ip saddr 10.20.0.3 drop",
+          "packets": 0,
+          "bytes": 0,
+          "verdict": "DROP",
+          "is_redundant": true,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 9,
+          "chain": "input",
+          "rule_text": "tcp dport 8080 drop",
+          "packets": 0,
+          "bytes": 0,
+          "verdict": "DROP",
+          "is_redundant": true,
+          "is_problematic": true,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 10,
+          "chain": "input",
+          "rule_text": "tcp dport 9999 limit rate over 10/second drop",
+          "packets": 0,
+          "bytes": 0,
+          "verdict": "DROP",
+          "is_redundant": true,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 11,
+          "chain": "input",
+          "rule_text": "ip saddr 192.168.1.1 udp dport 53 accept",
+          "packets": 0,
+          "bytes": 0,
+          "verdict": "ACCEPT",
+          "is_redundant": true,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 12,
+          "chain": "input",
+          "rule_text": "tcp dport 9000 drop",
+          "packets": 0,
+          "bytes": 0,
+          "verdict": "ACCEPT",
+          "is_redundant": true,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 13,
+          "chain": "input",
+          "rule_text": "ip saddr 10.20.0.2 udp dport 1194 accept",
+          "packets": 0,
+          "bytes": 0,
+          "verdict": "ACCEPT",
+          "is_redundant": true,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        },
+        {
+          "rule_id": 14,
+          "chain": "input",
+          "rule_text": "accept",
+          "packets": 0,
+          "bytes": 0,
+          "verdict": "ACCEPT",
+          "is_redundant": true,
+          "is_problematic": false,
+          "hit_rate": 0.0
+        }
+      ],
+      "redundant_rules": [
+        2,
+        3,
+        5,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "problematic_rules": [
+        9
+      ],
+      "false_allow_cases": [],
+      "policy_gaps": [],
+      "cpu_usage_avg": 94.5,
+      "cpu_usage_max": 97.0,
+      "memory_mb": 0.0,
+      "execution_time_sec": 28.410685539245605,
+      "timestamp": "2025-12-08T14:38:09.932671",
+      "nftables_counters": {
+        "prerouting": {
+          "rule_1": 381
+        },
+        "input": {
+          "rule_1": 20,
+          "rule_2": 0,
+          "rule_3": 0,
+          "rule_4": 50,
+          "rule_5": 0,
+          "rule_6": 20,
+          "rule_7": 280,
+          "rule_8": 0,
+          "rule_9": 0,
+          "rule_10": 0,
+          "rule_11": 0,
+          "rule_12": 0,
+          "rule_13": 0
+        },
+        "forward": {}
+      }
+    }
+  ],
+  "realtime_events_count": 0
+}
