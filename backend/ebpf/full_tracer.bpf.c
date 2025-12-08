@@ -60,7 +60,7 @@ typedef signed int s32;
 #define EVENT_TYPE_NFT_RULE      2
 #define EVENT_TYPE_NF_VERDICT    3
 
-// Layer-specific event types
+// Layer-specific event types (INBOUND)
 #define EVENT_TYPE_GRO_IN        10
 #define EVENT_TYPE_TC_IN         11
 #define EVENT_TYPE_TC_VERDICT    12
@@ -78,7 +78,21 @@ typedef signed int s32;
 #define EVENT_TYPE_SOCK_UDP_IN   24
 #define EVENT_TYPE_SOCK_DROP     25
 
-// Layer IDs
+// Layer-specific event types (OUTBOUND)
+#define EVENT_TYPE_APP_TCP_SEND  30
+#define EVENT_TYPE_APP_UDP_SEND  31
+#define EVENT_TYPE_TCP_OUT       32
+#define EVENT_TYPE_UDP_OUT       33
+#define EVENT_TYPE_ROUTE_OUT_LOOKUP 34
+#define EVENT_TYPE_ROUTE_OUT_LOOKUP_VERDICT 35
+#define EVENT_TYPE_ROUTE_OUT     36
+#define EVENT_TYPE_ROUTE_OUT_DISCARD 37
+#define EVENT_TYPE_TC_EGRESS_IN  38
+#define EVENT_TYPE_TC_EGRESS_VERDICT 39
+#define EVENT_TYPE_DRIVER_TX     40
+#define EVENT_TYPE_DRIVER_TX_FAIL 41
+
+// Layer IDs (INBOUND)
 #define LAYER_GRO             3
 #define LAYER_TC_INGRESS      4
 #define LAYER_NAT_PREROUTING  6
@@ -87,6 +101,15 @@ typedef signed int s32;
 #define LAYER_TRANSPORT_TCP   10
 #define LAYER_TRANSPORT_UDP   11
 #define LAYER_SOCKET          12
+
+// Layer IDs (OUTBOUND)
+#define LAYER_APP_TCP         20
+#define LAYER_APP_UDP         21
+#define LAYER_TCP_OUT         22
+#define LAYER_UDP_OUT         23
+#define LAYER_ROUTING_OUT     24
+#define LAYER_TC_EGRESS       25
+#define LAYER_DRIVER_TX       26
 
 struct trace_event {
     u64 timestamp;
@@ -1477,6 +1500,485 @@ int kretprobe__nf_hook_slow(struct pt_regs *ctx)
     hook_skb_map.delete(&tid);
     // Also cleanup packet cache
     packet_info_map.delete(&skb_addr);
+
+    return 0;
+}
+
+//=============================================================================
+// OUTBOUND TRACING - APPLICATION LAYER (Optional)
+//=============================================================================
+
+// Hook: kprobe__tcp_sendmsg
+// Function: tcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
+// Goal: Count application TCP send calls
+int kprobe__tcp_sendmsg(struct pt_regs *ctx)
+{
+    void *sk = (void *)PT_REGS_PARM1(ctx);
+    void *msg = (void *)PT_REGS_PARM2(ctx);
+    u64 size = (u64)PT_REGS_PARM3(ctx);
+
+    if (!sk)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_APP_TCP_SEND;
+    evt.protocol = 6;  // TCP
+    evt.length = (u32)size;
+    evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
+
+    // For app layer, we don't have skb yet, so we can't extract full packet info
+    // We'll set basic info from socket
+    evt.skb_addr = 0;  // No SKB yet at this layer
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+// Hook: kprobe__udp_sendmsg
+// Function: udp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
+// Goal: Count application UDP send calls
+int kprobe__udp_sendmsg(struct pt_regs *ctx)
+{
+    void *sk = (void *)PT_REGS_PARM1(ctx);
+    void *msg = (void *)PT_REGS_PARM2(ctx);
+    u64 len = (u64)PT_REGS_PARM3(ctx);
+
+    if (!sk)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_APP_UDP_SEND;
+    evt.protocol = 17;  // UDP
+    evt.length = (u32)len;
+    evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
+
+    // For app layer, we don't have skb yet
+    evt.skb_addr = 0;  // No SKB yet at this layer
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+//=============================================================================
+// OUTBOUND TRACING - TRANSPORT LAYER (TCP/UDP Output)
+//=============================================================================
+
+// Tracking map for __tcp_transmit_skb
+BPF_HASH(tcp_transmit_skb_map, u64, u64, 2048);
+
+// Hook: kprobe____tcp_transmit_skb
+// Function: __tcp_transmit_skb(struct sock *sk, struct sk_buff *skb, ...)
+// Goal: Count TCP packets going out through transport layer
+int kprobe____tcp_transmit_skb(struct pt_regs *ctx)
+{
+    void *sk = (void *)PT_REGS_PARM1(ctx);
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM2(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_TCP_OUT;
+    evt.protocol = 6;  // TCP
+    evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_TCP_OUT;
+    last_layer_map.update(&skb_addr, &layer);
+
+    // Store skb_addr for tracking
+    tcp_transmit_skb_map.update(&tid, &skb_addr);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+// Tracking map for udp_send_skb
+BPF_HASH(udp_send_skb_map, u64, u64, 2048);
+
+// Hook: kprobe__udp_send_skb
+// Function: udp_send_skb(struct sk_buff *skb, struct flowi4 *fl4, ...)
+// Goal: Count UDP packets going out through transport layer
+int kprobe__udp_send_skb(struct pt_regs *ctx)
+{
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_UDP_OUT;
+    evt.protocol = 17;  // UDP
+    evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_UDP_OUT;
+    last_layer_map.update(&skb_addr, &layer);
+
+    // Store skb_addr for tracking
+    udp_send_skb_map.update(&tid, &skb_addr);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+//=============================================================================
+// OUTBOUND TRACING - ROUTING LAYER
+//=============================================================================
+
+// Tracking map for ip_route_output_flow
+BPF_HASH(route_output_flow_map, u64, u64, 2048);
+
+// Hook: kprobe__ip_route_output_flow
+// Function: ip_route_output_flow(struct net *net, struct flowi4 *flp, struct sock *sk)
+// Goal: Count routing lookups for outbound packets (no skb available here)
+int kprobe__ip_route_output_flow(struct pt_regs *ctx)
+{
+    u64 tid = bpf_get_current_pid_tgid();
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_ROUTE_OUT_LOOKUP;
+    evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
+    evt.skb_addr = 0;  // No SKB available at routing lookup
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+// Hook: kretprobe__ip_route_output_flow
+// Goal: Track routing lookup verdict (ok/fail)
+int kretprobe__ip_route_output_flow(struct pt_regs *ctx)
+{
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 rax = PT_REGS_RC(ctx);
+    void *rt = (void *)rax;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_ROUTE_OUT_LOOKUP_VERDICT;
+    evt.skb_addr = 0;  // No SKB at this layer
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Check if IS_ERR(rt) - error pointers are in range [0xfffffffffffff001, 0xffffffffffffffff]
+    u64 rt_val = (u64)rt;
+    if (rt_val >= 0xfffffffffffff001ULL) {
+        evt.verdict = 0;  // FAIL/DROP
+        evt.verdict_raw = -1;
+    } else {
+        evt.verdict = 1;  // OK/ACCEPT
+        evt.verdict_raw = 0;
+    }
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+// Tracking map for ip_local_out
+BPF_HASH(ip_local_out_map, u64, u64, 2048);
+
+// Hook: kprobe__ip_local_out
+// Function: ip_local_out(struct net *net, struct sock *sk, struct sk_buff *skb)
+// Goal: Count packets going through IP output (with skb)
+int kprobe__ip_local_out(struct pt_regs *ctx)
+{
+    void *net = (void *)PT_REGS_PARM1(ctx);
+    void *sk = (void *)PT_REGS_PARM2(ctx);
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM3(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_ROUTE_OUT;
+    evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_ROUTING_OUT;
+    last_layer_map.update(&skb_addr, &layer);
+
+    // Store skb_addr for tracking
+    ip_local_out_map.update(&tid, &skb_addr);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+// Hook: kprobe__dst_discard_out
+// Function: dst_discard_out(struct sk_buff *skb)
+// Goal: Count route discard (blackhole)
+int kprobe__dst_discard_out(struct pt_regs *ctx)
+{
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_ROUTE_OUT_DISCARD;
+    evt.verdict = 0;  // DROP/DISCARD
+    evt.verdict_raw = -1;
+    evt.func_ip = PT_REGS_IP(ctx);
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_ROUTING_OUT;
+    last_layer_map.update(&skb_addr, &layer);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+//=============================================================================
+// OUTBOUND TRACING - TC EGRESS LAYER
+//=============================================================================
+
+// Tracking map for __dev_queue_xmit
+BPF_HASH(dev_queue_xmit_map, u64, u64, 2048);
+
+// Hook: kprobe____dev_queue_xmit
+// Function: __dev_queue_xmit(struct sk_buff *skb, struct net_device *dev, ...)
+// Goal: Count packets entering TC/qdisc egress
+int kprobe____dev_queue_xmit(struct pt_regs *ctx)
+{
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_TC_EGRESS_IN;
+    evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_TC_EGRESS;
+    last_layer_map.update(&skb_addr, &layer);
+
+    // Store skb_addr for tracking
+    dev_queue_xmit_map.update(&tid, &skb_addr);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+//=============================================================================
+// OUTBOUND TRACING - DRIVER TX LAYER
+//=============================================================================
+
+// Tracking map for dev_hard_start_xmit
+BPF_HASH(dev_hard_start_xmit_map, u64, u64, 2048);
+
+// Hook: kprobe__dev_hard_start_xmit
+// Function: dev_hard_start_xmit(struct sk_buff *skb, struct net_device *dev, ...)
+// Goal: Count TX packets going to driver
+int kprobe__dev_hard_start_xmit(struct pt_regs *ctx)
+{
+    struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
+
+    if (!skb)
+        return 0;
+
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 skb_addr = (u64)skb;
+
+    struct trace_event evt = {};
+    evt.timestamp = bpf_ktime_get_ns();
+    evt.cpu_id = bpf_get_smp_processor_id();
+    evt.pid = (u32)(tid >> 32);
+    evt.event_type = EVENT_TYPE_DRIVER_TX;
+    evt.func_ip = PT_REGS_IP(ctx);
+    evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
+
+    // Extract packet info
+    int success = extract_packet_info_from_skb(skb, &evt);
+    if (!success || evt.protocol == 0) {
+        return 0;
+    }
+
+    // Filter backend/frontend traffic
+    if (evt.src_port == 3000 || evt.dst_port == 3000 ||
+        evt.src_port == 5000 || evt.dst_port == 5000) {
+        return 0;
+    }
+
+    // Track layer
+    u8 layer = LAYER_DRIVER_TX;
+    last_layer_map.update(&skb_addr, &layer);
+
+    // Store skb_addr for return probe
+    dev_hard_start_xmit_map.update(&tid, &skb_addr);
+
+    read_comm_safe(evt.comm, sizeof(evt.comm));
+    events.perf_submit(ctx, &evt, sizeof(evt));
+
+    return 0;
+}
+
+// Hook: kretprobe__dev_hard_start_xmit
+// Goal: Track TX verdict (ok/fail)
+int kretprobe__dev_hard_start_xmit(struct pt_regs *ctx)
+{
+    u64 tid = bpf_get_current_pid_tgid();
+    u64 rax = PT_REGS_RC(ctx);
+    s32 retval = (s32)rax;
+
+    u64 *skb_addr_ptr = dev_hard_start_xmit_map.lookup(&tid);
+    if (!skb_addr_ptr) {
+        return 0;
+    }
+
+    u64 skb_addr = *skb_addr_ptr;
+    dev_hard_start_xmit_map.delete(&tid);
+
+    // Only emit event if TX failed (retval != NETDEV_TX_OK which is 0)
+    if (retval != 0) {
+        struct trace_event evt = {};
+        evt.timestamp = bpf_ktime_get_ns();
+        evt.cpu_id = bpf_get_smp_processor_id();
+        evt.pid = (u32)(tid >> 32);
+        evt.event_type = EVENT_TYPE_DRIVER_TX_FAIL;
+        evt.skb_addr = skb_addr;
+        evt.verdict = 0;  // FAIL/DROP
+        evt.verdict_raw = retval;
+        evt.func_ip = PT_REGS_IP(ctx);
+
+        // Enrich from cache
+        enrich_from_packet_cache(&evt);
+
+        // Skip if enrichment failed
+        if (!(evt.protocol == 0 && evt.src_ip == 0 && evt.dst_ip == 0)) {
+            read_comm_safe(evt.comm, sizeof(evt.comm));
+            events.perf_submit(ctx, &evt, sizeof(evt));
+        }
+    }
 
     return 0;
 }

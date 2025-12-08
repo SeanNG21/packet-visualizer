@@ -75,7 +75,7 @@ EVENT_TYPE_NFT_CHAIN     = 1
 EVENT_TYPE_NFT_RULE      = 2
 EVENT_TYPE_NF_VERDICT    = 3
 
-# Layer-specific event types
+# Layer-specific event types (INBOUND)
 EVENT_TYPE_GRO_IN        = 10
 EVENT_TYPE_TC_IN         = 11
 EVENT_TYPE_TC_VERDICT    = 12
@@ -92,6 +92,20 @@ EVENT_TYPE_UDP_DROP      = 22
 EVENT_TYPE_SOCK_TCP_IN   = 23
 EVENT_TYPE_SOCK_UDP_IN   = 24
 EVENT_TYPE_SOCK_DROP     = 25
+
+# Layer-specific event types (OUTBOUND)
+EVENT_TYPE_APP_TCP_SEND  = 30
+EVENT_TYPE_APP_UDP_SEND  = 31
+EVENT_TYPE_TCP_OUT       = 32
+EVENT_TYPE_UDP_OUT       = 33
+EVENT_TYPE_ROUTE_OUT_LOOKUP = 34
+EVENT_TYPE_ROUTE_OUT_LOOKUP_VERDICT = 35
+EVENT_TYPE_ROUTE_OUT     = 36
+EVENT_TYPE_ROUTE_OUT_DISCARD = 37
+EVENT_TYPE_TC_EGRESS_IN  = 38
+EVENT_TYPE_TC_EGRESS_VERDICT = 39
+EVENT_TYPE_DRIVER_TX     = 40
+EVENT_TYPE_DRIVER_TX_FAIL = 41
 
 # ============================================================================
 # LAYER & NODE DEFINITIONS - Single Source of Truth
@@ -166,22 +180,26 @@ FUNCTION_TO_LAYER = {
     # TCP/UDP Output
     'tcp_write_xmit': 'TCP/UDP Output',
     'tcp_transmit_skb': 'TCP/UDP Output',
+    '__tcp_transmit_skb': 'TCP/UDP Output',
     'udp_send_skb': 'TCP/UDP Output',
 
     # Routing Lookup (outbound)
     'ip_route_output_flow': 'Routing Lookup',
+    'ip_local_out': 'Routing Lookup',
+    'dst_discard_out': 'Routing Lookup',
 
     # TC Egress
     'sch_direct_xmit': 'TC Egress',
+    '__dev_queue_xmit': 'TC Egress',
 
     # Driver TX
     'dev_queue_xmit': 'Driver TX',
-    '__dev_queue_xmit': 'Driver TX',
     'dev_hard_start_xmit': 'Driver TX',
 }
 
 # Event type → Layer mapping (for verdict events)
 EVENT_TYPE_TO_LAYER = {
+    # INBOUND
     10: 'GRO',              # GRO_IN
     11: 'TC Ingress',       # TC_IN
     12: 'TC Ingress',       # TC_VERDICT
@@ -198,6 +216,22 @@ EVENT_TYPE_TO_LAYER = {
     23: 'Socket',           # SOCK_TCP_IN
     24: 'Socket',           # SOCK_UDP_IN
     25: 'Socket',           # SOCK_DROP
+
+    # OUTBOUND
+    30: 'Application',      # APP_TCP_SEND
+    31: 'Application',      # APP_UDP_SEND
+    32: 'TCP/UDP Output',   # TCP_OUT
+    33: 'TCP/UDP Output',   # UDP_OUT
+    34: 'Routing Lookup',   # ROUTE_OUT_LOOKUP
+    35: 'Routing Lookup',   # ROUTE_OUT_LOOKUP_VERDICT
+    36: 'Routing Lookup',   # ROUTE_OUT
+    37: 'Routing Lookup',   # ROUTE_OUT_DISCARD
+    38: 'TC Egress',        # TC_EGRESS_IN
+    39: 'TC Egress',        # TC_EGRESS_VERDICT
+    40: 'Driver TX',        # DRIVER_TX
+    41: 'Driver TX',        # DRIVER_TX_FAIL
+
+    # NETFILTER
     1: 'Netfilter',         # NFT_CHAIN
     2: 'Netfilter',         # NFT_RULE
     3: 'Netfilter',         # NF_VERDICT
