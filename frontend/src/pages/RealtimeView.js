@@ -21,7 +21,7 @@ function getDropRateColor(dropRate) {
   }
 }
 
-function RealtimeView() {
+function RealtimeView({ initialFilter = null, autoEnable = false }) {
   const [enabled, setEnabled] = useState(false);
   const [connected, setConnected] = useState(false);
   const [stats, setStats] = useState(null);
@@ -36,6 +36,7 @@ function RealtimeView() {
   });
 
   const socketRef = useRef(null);
+  const autoEnableProcessed = useRef(false);
 
   useEffect(() => {
     const socket = io(SOCKET_URL, {
@@ -78,6 +79,33 @@ function RealtimeView() {
       return () => clearInterval(interval);
     }
   }, [enabled, connected]);
+
+  // Handle initialFilter and autoEnable from session click
+  useEffect(() => {
+    if (initialFilter && !autoEnableProcessed.current) {
+      console.log('[Realtime] Applying filter from session:', initialFilter);
+      setTraceFilter(initialFilter);
+
+      if (autoEnable && connected && !enabled) {
+        autoEnableProcessed.current = true;
+        // Auto-enable realtime with filter
+        setLoading(true);
+        axios.post(`${API_BASE}/realtime/enable`, {
+          trace_filter: initialFilter
+        })
+        .then(() => {
+          setEnabled(true);
+          loadStats();
+        })
+        .catch((err) => {
+          setError(err.response?.data?.error || 'Failed to enable realtime');
+        })
+        .finally(() => {
+          setLoading(false);
+        });
+      }
+    }
+  }, [initialFilter, autoEnable, connected, enabled]);
 
   const loadStats = async () => {
     try {

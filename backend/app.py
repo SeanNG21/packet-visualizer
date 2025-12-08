@@ -1735,7 +1735,9 @@ class TraceSession:
                 'functions_traced': len(self.functions) if self.mode == 'full' else 0,
                 'functions_hit': len(self.events_by_func) if self.mode == 'full' else 0,
                 'start_time': self.start_time.isoformat(),
-                'uptime_seconds': (datetime.now() - self.start_time).total_seconds()
+                'uptime_seconds': (datetime.now() - self.start_time).total_seconds(),
+                'filter_enabled': self.filter_enabled,
+                'trace_filter': self.trace_filter if self.filter_enabled else None
             }
 
             if self.mode == 'full':
@@ -1770,11 +1772,12 @@ class SessionManager:
             if session.start():
                 self.sessions[session_id] = session
 
-                if self.realtime:
-                    try:
-                        self.realtime.start_session_tracking(session_id, mode, trace_filter)
-                    except Exception as e:
-                        print(f"[Warning] Failed to start realtime tracking: {e}")
+                # REMOVED: Session realtime stats (use global realtime trace instead)
+                # if self.realtime:
+                #     try:
+                #         self.realtime.start_session_tracking(session_id, mode, trace_filter)
+                #     except Exception as e:
+                #         print(f"[Warning] Failed to start realtime tracking: {e}")
 
                 return True
             return False
@@ -1787,11 +1790,12 @@ class SessionManager:
             output_path = session.stop()
             del self.sessions[session_id]
 
-            if self.realtime:
-                try:
-                    self.realtime.stop_session_tracking(session_id)
-                except Exception as e:
-                    print(f"[Warning] Failed to stop realtime tracking: {e}")
+            # REMOVED: Session realtime stats (use global realtime trace instead)
+            # if self.realtime:
+            #     try:
+            #         self.realtime.stop_session_tracking(session_id)
+            #     except Exception as e:
+            #         print(f"[Warning] Failed to stop realtime tracking: {e}")
 
             return output_path
 
