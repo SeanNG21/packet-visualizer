@@ -460,13 +460,18 @@ class HookStats:
 class RealtimeStats:
     """Aggregated realtime statistics"""
 
-    def __init__(self):
+    def __init__(self, trace_filter: dict = None):
         self.hooks: Dict[str, HookStats] = {}
         self.skb_tracking: Dict[str, Dict] = {}
         self.recent_events: deque = deque(maxlen=1000)
         self.total_packets = 0
         self.start_time = time.time()
         self._lock = threading.Lock()
+
+        # Trace filter (5-tuple filtering)
+        self.trace_filter = trace_filter or {}
+        self.filter_enabled = any(v for v in self.trace_filter.values())
+        self.filtered_events = 0  # Count of events filtered out
 
         # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic across all modes)
         self.packet_verdicts = defaultdict(int)  # verdict_name -> count (packet-level)
@@ -695,9 +700,60 @@ class RealtimeStats:
                     skb_list = list(pipeline_stats.unique_skbs)
                     pipeline_stats.unique_skbs = set(skb_list[2000:])
 
+    def _matches_filter(self, event: PacketEvent) -> bool:
+        """Check if event matches the trace filter
+
+        Args:
+            event: PacketEvent object
+
+        Returns:
+            True if event matches filter (or no filter enabled), False otherwise
+        """
+        if not self.filter_enabled:
+            return True
+
+        # Check src_ip
+        if self.trace_filter.get('src_ip'):
+            if event.src_ip != self.trace_filter['src_ip']:
+                return False
+
+        # Check dst_ip
+        if self.trace_filter.get('dst_ip'):
+            if event.dst_ip != self.trace_filter['dst_ip']:
+                return False
+
+        # Check src_port
+        if self.trace_filter.get('src_port'):
+            try:
+                filter_port = int(self.trace_filter['src_port'])
+                if event.src_port != filter_port:
+                    return False
+            except (ValueError, TypeError):
+                pass
+
+        # Check dst_port
+        if self.trace_filter.get('dst_port'):
+            try:
+                filter_port = int(self.trace_filter['dst_port'])
+                if event.dst_port != filter_port:
+                    return False
+            except (ValueError, TypeError):
+                pass
+
+        # Check comm (process name)
+        if self.trace_filter.get('comm'):
+            if event.comm != self.trace_filter['comm']:
+                return False
+
+        return True
+
     def process_event(self, event: PacketEvent):
         """Process a single packet event and update statistics"""
         with self._lock:
+            # Apply 5-tuple filtering if enabled
+            if self.filter_enabled and not self._matches_filter(event):
+                self.filtered_events += 1
+                return  # Skip this event
             # ===== 1. Đếm verdict ở mức packet (dùng cho /api/realtime/stats.total_verdicts) =====
             if event.skb_addr:
                 # Track unique packets
@@ -963,7 +1019,11 @@ class RealtimeStats:
                 # CHANGED: Use node-level DROP count, packet-level ACCEPT
                 'total_verdicts': total_verdicts,
                 # ENHANCED: Top latency contributors for hotspot analysis
-                'top_latency': latency_ranking[:10]
+                'top_latency': latency_ranking[:10],
+                # NEW: Filter information
+                'filter_enabled': self.filter_enabled,
+                'trace_filter': self.trace_filter if self.filter_enabled else None,
+                'filtered_events': self.filtered_events
             }
     
     def reset(self):
@@ -1060,11 +1120,11 @@ def resolve_function_name(bpf_obj, func_ip: int) -> str:
 
 class RealtimeTracer:
     """Main realtime tracer with eBPF and Flask-SocketIO"""
-    
-    def __init__(self, socketio: SocketIO, bpf_code_path: str = None):
+
+    def __init__(self, socketio: SocketIO, bpf_code_path: str = None, trace_filter: dict = None):
         self.socketio = socketio
         self.bpf = None
-        self.stats = RealtimeStats()
+        self.stats = RealtimeStats(trace_filter=trace_filter)
         self.running = False
 
         # Initialize alert engine
@@ -1573,18 +1633,26 @@ def reset_stats():
 
 @app.route('/api/realtime/enable', methods=['POST'])
 def enable_realtime():
-    """Enable realtime tracing"""
+    """Enable realtime tracing with optional 5-tuple filter"""
     global tracer
-    
+
     try:
         if tracer and tracer.running:
             return jsonify({'status': 'already_enabled'})
-        
-        tracer = RealtimeTracer(socketio)
-        
+
+        # Get trace_filter from request body (optional)
+        data = request.json or {}
+        trace_filter = data.get('trace_filter', {})
+
+        tracer = RealtimeTracer(socketio, trace_filter=trace_filter)
+
         if tracer.start():
             socketio.emit('status', {'enabled': True})
-            return jsonify({'status': 'enabled'})
+            return jsonify({
+                'status': 'enabled',
+                'filter_enabled': tracer.stats.filter_enabled,
+                'trace_filter': tracer.stats.trace_filter
+            })
         else:
             return jsonify({'error': 'Failed to start realtime tracer'}), 500
     except Exception as e:

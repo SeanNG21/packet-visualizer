@@ -27,6 +27,13 @@ function RealtimeView() {
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [traceFilter, setTraceFilter] = useState({
+    src_ip: '',
+    dst_ip: '',
+    src_port: '',
+    dst_port: '',
+    comm: ''
+  });
 
   const socketRef = useRef(null);
 
@@ -85,13 +92,16 @@ function RealtimeView() {
   const toggleRealtime = async () => {
     setLoading(true);
     setError(null);
-    
+
     try {
       if (enabled) {
         await axios.post(`${API_BASE}/realtime/disable`);
         setEnabled(false);
       } else {
-        await axios.post(`${API_BASE}/realtime/enable`);
+        // Send filter when enabling
+        await axios.post(`${API_BASE}/realtime/enable`, {
+          trace_filter: traceFilter
+        });
         setEnabled(true);
       }
       await loadStats();
@@ -152,10 +162,102 @@ function RealtimeView() {
         </div>
       )}
 
+      {/* Filter Form (only shown when disabled) */}
+      {!enabled && (
+        <div className="realtime-panel" style={{marginBottom: '1.5rem'}}>
+          <h3 style={{marginBottom: '1rem', color: '#4CAF50'}}>🎯 Trace Filter (Optional)</h3>
+          <p style={{fontSize: '0.9rem', color: '#666', marginBottom: '1rem'}}>
+            Filter traffic before tracing. Leave empty to trace all packets.
+          </p>
+          <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem'}}>
+            <div className="form-group">
+              <label style={{display: 'block', marginBottom: '0.5rem', fontWeight: '500'}}>Source IP</label>
+              <input
+                type="text"
+                placeholder="e.g., 192.168.1.100"
+                value={traceFilter.src_ip}
+                onChange={(e) => setTraceFilter({...traceFilter, src_ip: e.target.value})}
+                style={{
+                  width: '100%',
+                  padding: '0.5rem',
+                  border: '1px solid #ddd',
+                  borderRadius: '4px',
+                  fontSize: '0.9rem'
+                }}
+              />
+            </div>
+            <div className="form-group">
+              <label style={{display: 'block', marginBottom: '0.5rem', fontWeight: '500'}}>Dest IP</label>
+              <input
+                type="text"
+                placeholder="e.g., 10.0.0.1"
+                value={traceFilter.dst_ip}
+                onChange={(e) => setTraceFilter({...traceFilter, dst_ip: e.target.value})}
+                style={{
+                  width: '100%',
+                  padding: '0.5rem',
+                  border: '1px solid #ddd',
+                  borderRadius: '4px',
+                  fontSize: '0.9rem'
+                }}
+              />
+            </div>
+            <div className="form-group">
+              <label style={{display: 'block', marginBottom: '0.5rem', fontWeight: '500'}}>Source Port</label>
+              <input
+                type="number"
+                placeholder="e.g., 12345"
+                value={traceFilter.src_port}
+                onChange={(e) => setTraceFilter({...traceFilter, src_port: e.target.value})}
+                style={{
+                  width: '100%',
+                  padding: '0.5rem',
+                  border: '1px solid #ddd',
+                  borderRadius: '4px',
+                  fontSize: '0.9rem'
+                }}
+              />
+            </div>
+            <div className="form-group">
+              <label style={{display: 'block', marginBottom: '0.5rem', fontWeight: '500'}}>Dest Port</label>
+              <input
+                type="number"
+                placeholder="e.g., 80"
+                value={traceFilter.dst_port}
+                onChange={(e) => setTraceFilter({...traceFilter, dst_port: e.target.value})}
+                style={{
+                  width: '100%',
+                  padding: '0.5rem',
+                  border: '1px solid #ddd',
+                  borderRadius: '4px',
+                  fontSize: '0.9rem'
+                }}
+              />
+            </div>
+            <div className="form-group">
+              <label style={{display: 'block', marginBottom: '0.5rem', fontWeight: '500'}}>Process Name</label>
+              <input
+                type="text"
+                placeholder="e.g., curl, nginx"
+                value={traceFilter.comm}
+                onChange={(e) => setTraceFilter({...traceFilter, comm: e.target.value})}
+                style={{
+                  width: '100%',
+                  padding: '0.5rem',
+                  border: '1px solid #ddd',
+                  borderRadius: '4px',
+                  fontSize: '0.9rem'
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {!enabled ? (
         <div className="realtime-disabled-notice">
           <h3>⚙️ Realtime Tracing Disabled</h3>
-          <p>Click "Enable" to start tracing packets in real-time</p>
+          <p>Configure filter above (optional), then click "Enable" to start tracing</p>
           <p className="hint">🚀 Monitor packet flow through all netfilter hooks</p>
         </div>
       ) : (
@@ -193,6 +295,75 @@ function RealtimeView() {
               </div>
             </div>
           </div>
+
+          {/* Filter Info Panel */}
+          {stats?.filter_enabled && (
+            <div className="realtime-panel" style={{
+              background: 'linear-gradient(135deg, #fff3cd 0%, #ffe69c 100%)',
+              border: '2px solid #ffc107',
+              marginBottom: '1.5rem'
+            }}>
+              <h3 style={{ color: '#856404', marginBottom: '1rem' }}>🎯 Trace Filter Active</h3>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
+                {stats.trace_filter?.src_ip && (
+                  <div className="filter-item">
+                    <strong>Source IP:</strong>
+                    <span style={{ marginLeft: '0.5rem', fontFamily: 'monospace', color: '#495057' }}>
+                      {stats.trace_filter.src_ip}
+                    </span>
+                  </div>
+                )}
+                {stats.trace_filter?.dst_ip && (
+                  <div className="filter-item">
+                    <strong>Dest IP:</strong>
+                    <span style={{ marginLeft: '0.5rem', fontFamily: 'monospace', color: '#495057' }}>
+                      {stats.trace_filter.dst_ip}
+                    </span>
+                  </div>
+                )}
+                {stats.trace_filter?.src_port && (
+                  <div className="filter-item">
+                    <strong>Source Port:</strong>
+                    <span style={{ marginLeft: '0.5rem', fontFamily: 'monospace', color: '#495057' }}>
+                      {stats.trace_filter.src_port}
+                    </span>
+                  </div>
+                )}
+                {stats.trace_filter?.dst_port && (
+                  <div className="filter-item">
+                    <strong>Dest Port:</strong>
+                    <span style={{ marginLeft: '0.5rem', fontFamily: 'monospace', color: '#495057' }}>
+                      {stats.trace_filter.dst_port}
+                    </span>
+                  </div>
+                )}
+                {stats.trace_filter?.comm && (
+                  <div className="filter-item">
+                    <strong>Process:</strong>
+                    <span style={{ marginLeft: '0.5rem', fontFamily: 'monospace', color: '#495057' }}>
+                      {stats.trace_filter.comm}
+                    </span>
+                  </div>
+                )}
+              </div>
+              {stats.filtered_events !== undefined && stats.filtered_events > 0 && (
+                <div style={{
+                  marginTop: '1rem',
+                  paddingTop: '1rem',
+                  borderTop: '1px solid #ffc107',
+                  fontSize: '0.95rem',
+                  color: '#666'
+                }}>
+                  <strong style={{ color: '#856404' }}>{stats.filtered_events.toLocaleString()}</strong> events filtered out
+                  {stats.total_packets > 0 && (
+                    <span style={{ marginLeft: '0.5rem' }}>
+                      ({((stats.filtered_events / (stats.total_packets + stats.filtered_events)) * 100).toFixed(1)}% reduction)
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* ENHANCED: Pipeline Statistics Panel */}
           {stats && stats.pipelines && Array.isArray(stats.pipelines) && (
