@@ -159,6 +159,8 @@ class SessionEngine:
         # Error name
         error_name = "NONE" if event.error_code == 0 else f"ERROR_{event.error_code}"
 
+        # CRITICAL: Only pass fields that exist in PacketEvent dataclass
+        # Fields NOT in PacketEvent: expr_addr, chain_depth, has_queue_bypass, verdict_raw
         return PacketEvent(
             timestamp=event.timestamp,
             skb_addr=skb_addr,
@@ -181,16 +183,13 @@ class SessionEngine:
             error_name=error_name,
             function=event.function or "",
             layer=event.layer,
-            trace_type=event.trace_type,
+            comm=event.comm,
+            # NFT-specific fields (only the ones PacketEvent supports)
             chain_addr=hex(event.chain_addr) if event.chain_addr else None,
-            expr_addr=hex(event.expr_addr) if event.expr_addr else None,
-            chain_depth=event.chain_depth,
             rule_seq=event.rule_seq,
             rule_handle=hex(event.rule_handle) if event.rule_handle else None,
-            verdict_raw=event.verdict_raw,
             queue_num=event.queue_num,
-            has_queue_bypass=event.has_queue_bypass,
-            comm=event.comm,
+            trace_type=event.trace_type,
         )
 
     def _ip_to_str(self, ip_int: int) -> str:
