@@ -28,11 +28,9 @@ function NFTablesManager() {
     family: 'ip',
     table: '',
     chain: '',
-    protocol: '',
-    // Unified port fields
-    dport: '',          // Destination port (works with protocol)
-    sport: '',          // Source port (works with protocol)
-    portProtocol: '',   // Protocol for ports (tcp/udp)
+    protocol: '',       // Protocol (tcp/udp/icmp/icmpv6) - used for both matching and ports
+    dport: '',          // Destination port (works with tcp/udp protocol)
+    sport: '',          // Source port (works with tcp/udp protocol)
     ipSaddr: '',
     ipDaddr: '',
     iifname: '',
@@ -169,31 +167,124 @@ function NFTablesManager() {
     });
   };
 
+  // Parse rule text to extract conditions
+  const parseRuleText = (ruleText) => {
+    const parsed = {
+      protocol: '',
+      dport: '',
+      sport: '',
+      ipSaddr: '',
+      ipDaddr: '',
+      iifname: '',
+      oifname: '',
+      ctState: '',
+      action: 'accept',
+      jumpTarget: '',
+      logPrefix: '',
+      counterEnabled: false
+    };
+
+    if (!ruleText) return parsed;
+
+    // Protocol detection (tcp, udp, icmp, icmpv6)
+    const protocolMatch = ruleText.match(/\b(tcp|udp|icmp|icmpv6)\b/);
+    if (protocolMatch) {
+      parsed.protocol = protocolMatch[1];
+    }
+
+    // Port extraction (must come after protocol for context)
+    const dportMatch = ruleText.match(/(?:tcp|udp)\s+dport\s+(\S+)/);
+    if (dportMatch) {
+      parsed.dport = dportMatch[1];
+    }
+
+    const sportMatch = ruleText.match(/(?:tcp|udp)\s+sport\s+(\S+)/);
+    if (sportMatch) {
+      parsed.sport = sportMatch[1];
+    }
+
+    // IP addresses
+    const saddrMatch = ruleText.match(/ip\s+saddr\s+(\S+)/);
+    if (saddrMatch) {
+      parsed.ipSaddr = saddrMatch[1];
+    }
+
+    const daddrMatch = ruleText.match(/ip\s+daddr\s+(\S+)/);
+    if (daddrMatch) {
+      parsed.ipDaddr = daddrMatch[1];
+    }
+
+    // Interfaces
+    const iifnameMatch = ruleText.match(/iifname\s+"?([^"\s]+)"?/);
+    if (iifnameMatch) {
+      parsed.iifname = iifnameMatch[1];
+    }
+
+    const oifnameMatch = ruleText.match(/oifname\s+"?([^"\s]+)"?/);
+    if (oifnameMatch) {
+      parsed.oifname = oifnameMatch[1];
+    }
+
+    // Connection tracking state
+    const ctStateMatch = ruleText.match(/ct\s+state\s+(\S+)/);
+    if (ctStateMatch) {
+      parsed.ctState = ctStateMatch[1];
+    }
+
+    // Action detection
+    if (ruleText.includes('accept')) {
+      parsed.action = 'accept';
+    } else if (ruleText.includes('drop')) {
+      parsed.action = 'drop';
+    } else if (ruleText.includes('reject')) {
+      parsed.action = 'reject';
+    } else if (ruleText.includes('return')) {
+      parsed.action = 'return';
+    } else if (ruleText.match(/jump\s+(\S+)/)) {
+      parsed.action = 'jump';
+      const jumpMatch = ruleText.match(/jump\s+(\S+)/);
+      if (jumpMatch) parsed.jumpTarget = jumpMatch[1];
+    } else if (ruleText.match(/goto\s+(\S+)/)) {
+      parsed.action = 'goto';
+      const gotoMatch = ruleText.match(/goto\s+(\S+)/);
+      if (gotoMatch) parsed.jumpTarget = gotoMatch[1];
+    } else if (ruleText.match(/log\s+prefix\s+"([^"]+)"/)) {
+      parsed.action = 'log';
+      const logMatch = ruleText.match(/log\s+prefix\s+"([^"]+)"/);
+      if (logMatch) parsed.logPrefix = logMatch[1];
+    }
+
+    // Counter
+    parsed.counterEnabled = ruleText.includes('counter');
+
+    return parsed;
+  };
+
   const selectRuleForEdit = (family, table, chain, rule) => {
     setSelectedRule({ family, table, chain, rule });
     setManageMode('edit');
     setActiveTab('manage');
+
+    // Parse the existing rule to populate form fields
+    const parsedRule = parseRuleText(rule.rule_text);
 
     setRuleForm({
       family,
       table,
       chain,
       handle: rule.handle,
-      protocol: '',
-      dport: '',
-      sport: '',
-      portProtocol: '',
-      ipSaddr: '',
-      ipDaddr: '',
-      iifname: '',
-      oifname: '',
-      ctState: '',
-      action: rule.rule_text.includes('accept') ? 'accept' :
-              rule.rule_text.includes('drop') ? 'drop' :
-              rule.rule_text.includes('reject') ? 'reject' : 'accept',
-      jumpTarget: '',
-      logPrefix: '',
-      counterEnabled: rule.rule_text.includes('counter'),
+      protocol: parsedRule.protocol,
+      dport: parsedRule.dport,
+      sport: parsedRule.sport,
+      ipSaddr: parsedRule.ipSaddr,
+      ipDaddr: parsedRule.ipDaddr,
+      iifname: parsedRule.iifname,
+      oifname: parsedRule.oifname,
+      ctState: parsedRule.ctState,
+      action: parsedRule.action,
+      jumpTarget: parsedRule.jumpTarget,
+      logPrefix: parsedRule.logPrefix,
+      counterEnabled: parsedRule.counterEnabled,
       newChainName: ''
     });
 
@@ -233,17 +324,24 @@ function NFTablesManager() {
   const generateRulePreview = () => {
     const parts = [];
 
-    if (ruleForm.protocol) {
-      parts.push(ruleForm.protocol);
-    }
+    // Protocol and port handling
+    // If we have ports, we need a protocol (tcp/udp)
+    // If protocol is set but no ports, just add the protocol
+    if (ruleForm.dport || ruleForm.sport) {
+      // Ports require tcp or udp protocol
+      const portProto = (ruleForm.protocol === 'tcp' || ruleForm.protocol === 'udp')
+        ? ruleForm.protocol
+        : 'tcp'; // Default to tcp if protocol not set or is icmp/icmpv6
 
-    // Unified port handling
-    const portProto = ruleForm.portProtocol || 'tcp';  // Default to tcp if not specified
-    if (ruleForm.dport) {
-      parts.push(`${portProto} dport ${ruleForm.dport}`);
-    }
-    if (ruleForm.sport) {
-      parts.push(`${portProto} sport ${ruleForm.sport}`);
+      if (ruleForm.dport) {
+        parts.push(`${portProto} dport ${ruleForm.dport}`);
+      }
+      if (ruleForm.sport) {
+        parts.push(`${portProto} sport ${ruleForm.sport}`);
+      }
+    } else if (ruleForm.protocol) {
+      // No ports, just add the protocol for matching
+      parts.push(ruleForm.protocol);
     }
 
     if (ruleForm.ipSaddr) {
@@ -349,7 +447,7 @@ function NFTablesManager() {
   };
 
   const handleDeleteRule = async (family, table, chain, handle) => {
-    if (!window.confirm('Are you sure you want to delete this rule?')) {
+    if (!window.confirm(`Are you sure you want to delete rule with handle ${handle}?`)) {
       return;
     }
 
@@ -357,7 +455,14 @@ function NFTablesManager() {
     setError(null);
 
     try {
-      await axios.post(`${API_BASE}/nft/rule/delete`, {
+      // First, refresh ruleset to ensure we have the latest state
+      await fetchRuleset();
+
+      // Small delay to ensure state is updated
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      // Now attempt to delete
+      const response = await axios.post(`${API_BASE}/nft/rule/delete`, {
         family,
         table,
         chain,
@@ -366,9 +471,15 @@ function NFTablesManager() {
 
       alert('Rule deleted successfully!');
 
+      // Refresh ruleset to show updated state
       await fetchRuleset();
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to delete rule');
+      const errorMsg = err.response?.data?.error || 'Failed to delete rule';
+      console.error('Delete error:', errorMsg);
+      setError(`Failed to delete rule: ${errorMsg}`);
+
+      // Refresh ruleset anyway to show current state
+      await fetchRuleset();
     } finally {
       setLoading(false);
     }
@@ -382,7 +493,6 @@ function NFTablesManager() {
       protocol: '',
       dport: '',
       sport: '',
-      portProtocol: '',
       ipSaddr: '',
       ipDaddr: '',
       iifname: '',
@@ -723,25 +833,20 @@ function NFTablesManager() {
                   <h4>Ports</h4>
                   <div className="form-grid">
                     <div className="form-item">
-                      <label>Port Protocol</label>
-                      <select
-                        value={ruleForm.portProtocol}
-                        onChange={(e) => setRuleForm({ ...ruleForm, portProtocol: e.target.value })}
-                      >
-                        <option value="">Select for port rules</option>
-                        <option value="tcp">TCP</option>
-                        <option value="udp">UDP</option>
-                      </select>
-                    </div>
-                    <div className="form-item">
                       <label>Destination Port</label>
                       <input
                         type="text"
                         value={ruleForm.dport}
                         onChange={(e) => setRuleForm({ ...ruleForm, dport: e.target.value })}
                         placeholder="e.g., 80, 443, 8000-9000"
-                        disabled={!ruleForm.portProtocol}
+                        disabled={ruleForm.protocol !== 'tcp' && ruleForm.protocol !== 'udp'}
+                        title={ruleForm.protocol !== 'tcp' && ruleForm.protocol !== 'udp' ? 'Select TCP or UDP protocol above to enable ports' : ''}
                       />
+                      {ruleForm.protocol !== 'tcp' && ruleForm.protocol !== 'udp' && (
+                        <small style={{color: '#666', fontSize: '0.85em'}}>
+                          Select TCP or UDP protocol above
+                        </small>
+                      )}
                     </div>
                     <div className="form-item">
                       <label>Source Port</label>
@@ -750,7 +855,8 @@ function NFTablesManager() {
                         value={ruleForm.sport}
                         onChange={(e) => setRuleForm({ ...ruleForm, sport: e.target.value })}
                         placeholder="e.g., 1024-65535"
-                        disabled={!ruleForm.portProtocol}
+                        disabled={ruleForm.protocol !== 'tcp' && ruleForm.protocol !== 'udp'}
+                        title={ruleForm.protocol !== 'tcp' && ruleForm.protocol !== 'udp' ? 'Select TCP or UDP protocol above to enable ports' : ''}
                       />
                     </div>
                   </div>

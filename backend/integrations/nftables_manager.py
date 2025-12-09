@@ -168,8 +168,14 @@ class NFTablesManager:
             if result.returncode == 0:
                 return True, None
             else:
-                error_msg = result.stderr or "Failed to delete rule"
-                return False, error_msg
+                error_msg = result.stderr.strip() if result.stderr else "Failed to delete rule"
+                # Provide more helpful error messages
+                if "No such file or directory" in error_msg:
+                    return False, f"Rule with handle {handle} not found in {family} {table} {chain}. The rule may have been already deleted or the handle is incorrect."
+                elif "Could not process rule" in error_msg:
+                    return False, f"Could not process rule deletion for handle {handle}. The table/chain may not exist or the handle is invalid."
+                else:
+                    return False, error_msg
 
         except subprocess.TimeoutExpired:
             return False, "Command timeout"
