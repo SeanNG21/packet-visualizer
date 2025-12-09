@@ -2473,7 +2473,7 @@ def get_modes():
             {'id': 'nft', 'name': 'NFT Tracer',
              'description': 'Trace nftables rules và verdicts'},
             {'id': 'full', 'name': 'Full Tracer (Recommended)',
-             'description': 'Trace ĐẦY ĐỦ: 50 functions cố định ở tất cả layers (XDP, TC, Netfilter, Routing, Driver, ...) + NFT verdicts',
+             'description': 'Trace ĐẦY ĐỦ: ở tất cả layers (XDP, TC, Netfilter, Routing, Driver,...)',
              'function_count': len(FIXED_TRACE_FUNCTIONS),
              'recommended': True}
         ]
