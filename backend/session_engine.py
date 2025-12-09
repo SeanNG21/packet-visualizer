@@ -133,8 +133,9 @@ class SessionEngine:
             # Convert UnifiedEvent to PacketEvent for SessionStatsTracker
             packet_event = self._convert_to_packet_event(event)
 
-            # Process through SessionStatsTracker (single source of truth)
-            self.stats_tracker.process_event(packet_event)
+            # Process through SessionStatsTracker (expects dict, not dataclass)
+            from dataclasses import asdict
+            self.stats_tracker.process_event(asdict(packet_event))
 
     def _convert_to_packet_event(self, event: UnifiedEvent) -> PacketEvent:
         """
