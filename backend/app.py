@@ -1847,6 +1847,10 @@ class TraceSession:
                         trace_type_map = {0: "chain_exit", 1: "rule_eval", 2: "hook_exit"}
                         trace_type_str = trace_type_map.get(trace_type_val, f"unknown_{trace_type_val}")
 
+                        # DEBUG: Log NFT rule evaluations (verdicts)
+                        if event.event_type == 2 and self.total_events % 50 == 0:  # NFT_RULE
+                            print(f"[NFT VERDICT] rule_eval: verdict={PacketTrace._verdict_str(event.verdict)} hook={event.hook} skb={hex(event.skb_addr)}")
+
                         # Map NFT events to Netfilter layer based on hook
                         hook_layer_map = {
                             0: 'Netfilter PREROUTING',
@@ -1904,7 +1908,10 @@ class TraceSession:
                         )
                         self.session_engine.process_unified_event(unified_event)
                     except Exception as e:
-                        pass  # Don't let logging errors break tracing
+                        # DEBUG: Print errors instead of silently failing
+                        print(f"[ERROR] Failed to log NFT event to session engine: {e}")
+                        import traceback
+                        traceback.print_exc()
 
                 if REALTIME_AVAILABLE and realtime:
                     try:
