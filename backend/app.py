@@ -622,6 +622,16 @@ class PacketTrace:
         }
 
     def is_valuable_trace(self) -> bool:
+        """
+        Determine if a trace is valuable enough to export.
+
+        CRITICAL: Outbound packets are ALWAYS valuable because they show
+        the complete outbound path (Application -> Driver TX).
+        """
+        # ALWAYS export outbound packets (they show complete outbound flow)
+        if self.direction == 'Outbound':
+            return True
+
         if self.src_port in EXCLUDED_PORTS or self.dst_port in EXCLUDED_PORTS:
             return False
 
@@ -1310,9 +1320,24 @@ class TraceSession:
 
         # MEMORY LEAK FIX: Clear all traces before export
         with self.lock:
-            # Don't save all traces - limit to prevent memory bloat
-            for skb_addr, trace in list(self.packet_traces.items())[:1000]:
+            # CRITICAL: Prioritize outbound packets, then take remaining inbound
+            # This ensures outbound traces are always exported even if > 1000 total packets
+            all_traces = list(self.packet_traces.items())
+
+            # Separate by direction
+            outbound_traces = [(k, t) for k, t in all_traces if t.direction == 'Outbound']
+            other_traces = [(k, t) for k, t in all_traces if t.direction != 'Outbound']
+
+            # Add all outbound traces first (they show complete outbound flow)
+            for skb_addr, trace in outbound_traces:
                 self._add_completed_trace(trace)
+
+            # Then add up to (1000 - outbound_count) other traces
+            remaining_limit = max(0, 1000 - len(outbound_traces))
+            for skb_addr, trace in other_traces[:remaining_limit]:
+                self._add_completed_trace(trace)
+
+            print(f"[STOP DEBUG] Moved {len(outbound_traces)} outbound + {min(remaining_limit, len(other_traces))} other traces to export")
             self.packet_traces.clear()
 
         output_path = self._export_json()
@@ -1590,6 +1615,10 @@ class TraceSession:
                             length=event.length
                         )
                         self.session_engine.process_unified_event(unified_event)
+
+                        # DEBUG: Log outbound function calls to verify they're being processed
+                        if direction == 'Outbound' and self.total_events % 100 == 0:
+                            print(f"[OUTBOUND] {func_name} -> {layer} (skb={hex(event.skb_addr)})")
                     except Exception as e:
                         pass  # Don't let logging errors break tracing
 
@@ -1937,6 +1966,17 @@ class TraceSession:
         output_path = os.path.join(OUTPUT_DIR, filename)
 
         valuable_traces = [trace for trace in self.completed_traces if trace.is_valuable_trace()]
+
+        # DEBUG: Count packets by direction
+        inbound_completed = sum(1 for t in self.completed_traces if t.direction == 'Inbound')
+        outbound_completed = sum(1 for t in self.completed_traces if t.direction == 'Outbound')
+        inbound_valuable = sum(1 for t in valuable_traces if t.direction == 'Inbound')
+        outbound_valuable = sum(1 for t in valuable_traces if t.direction == 'Outbound')
+
+        print(f"\n[EXPORT DEBUG] Total completed traces: {len(self.completed_traces)}")
+        print(f"[EXPORT DEBUG]   - Inbound: {inbound_completed} (valuable: {inbound_valuable})")
+        print(f"[EXPORT DEBUG]   - Outbound: {outbound_completed} (valuable: {outbound_valuable})")
+        print(f"[EXPORT DEBUG] Exporting {len(valuable_traces)} valuable traces to JSON\n")
 
         total_traces = len(self.completed_traces)
         filtered_count = total_traces - len(valuable_traces)
