@@ -1137,6 +1137,82 @@ class TraceSession:
             self.bpf_full.attach_kprobe(event="nft_immediate_eval", fn_name="kprobe__nft_immediate_eval")
             print("    • nft_immediate_eval: NFT rule evaluation")
 
+            # ===== OUTBOUND LAYER HOOKS =====
+            print("\n[*] Attaching OUTBOUND layer hooks...")
+
+            # Application Layer (Optional)
+            try:
+                self.bpf_full.attach_kprobe(event="tcp_sendmsg", fn_name="kprobe__tcp_sendmsg")
+                print("    • tcp_sendmsg: Application TCP send")
+            except:
+                print("    ✗ tcp_sendmsg: Not available")
+
+            try:
+                self.bpf_full.attach_kprobe(event="udp_sendmsg", fn_name="kprobe__udp_sendmsg")
+                print("    • udp_sendmsg: Application UDP send")
+            except:
+                print("    ✗ udp_sendmsg: Not available")
+
+            # Transport Layer Out - try multiple TCP functions
+            tcp_out_attached = False
+            for tcp_func in ["__tcp_transmit_skb", "tcp_write_xmit", "tcp_transmit_skb"]:
+                try:
+                    if tcp_func == "__tcp_transmit_skb":
+                        self.bpf_full.attach_kprobe(event=tcp_func, fn_name="kprobe____tcp_transmit_skb")
+                    else:
+                        # For tcp_write_xmit or tcp_transmit_skb, we'll use the same BPF hook
+                        # but need to map them in event processing
+                        self.bpf_full.attach_kprobe(event=tcp_func, fn_name="kprobe____tcp_transmit_skb")
+                    print(f"    • {tcp_func}: TCP transport output")
+                    tcp_out_attached = True
+                    break
+                except Exception as e:
+                    continue
+
+            if not tcp_out_attached:
+                print("    ✗ TCP output: No suitable function found")
+
+            try:
+                self.bpf_full.attach_kprobe(event="udp_send_skb", fn_name="kprobe__udp_send_skb")
+                print("    • udp_send_skb: UDP transport output")
+            except:
+                print("    ✗ udp_send_skb: Not available")
+
+            # Routing Layer Out
+            try:
+                self.bpf_full.attach_kprobe(event="ip_route_output_flow", fn_name="kprobe__ip_route_output_flow")
+                self.bpf_full.attach_kretprobe(event="ip_route_output_flow", fn_name="kretprobe__ip_route_output_flow")
+                print("    • ip_route_output_flow: Outbound routing lookup")
+            except:
+                print("    ✗ ip_route_output_flow: Not available")
+
+            try:
+                self.bpf_full.attach_kprobe(event="ip_local_out", fn_name="kprobe__ip_local_out")
+                print("    • ip_local_out: IP local output")
+            except:
+                print("    ✗ ip_local_out: Not available")
+
+            try:
+                self.bpf_full.attach_kprobe(event="dst_discard_out", fn_name="kprobe__dst_discard_out")
+                print("    • dst_discard_out: Route discard/blackhole")
+            except:
+                print("    ✗ dst_discard_out: Not available")
+
+            # TC Egress
+            try:
+                self.bpf_full.attach_kprobe(event="__dev_queue_xmit", fn_name="kprobe____dev_queue_xmit")
+                print("    • __dev_queue_xmit: TC egress / qdisc")
+            except:
+                print("    ✗ __dev_queue_xmit: Not available")
+
+            # Driver TX
+            try:
+                self.bpf_full.attach_kprobe(event="dev_hard_start_xmit", fn_name="kprobe__dev_hard_start_xmit")
+                self.bpf_full.attach_kretprobe(event="dev_hard_start_xmit", fn_name="kretprobe__dev_hard_start_xmit")
+                print("    • dev_hard_start_xmit: Driver TX")
+            except:
+                print("    ✗ dev_hard_start_xmit: Not available")
+
             print("[✓] All dedicated layer hooks attached successfully")
         except Exception as e:
             print(f"[!] Warning: Layer hooks failed - {e}")
@@ -1411,12 +1487,21 @@ class TraceSession:
                     direction = 'Inbound'
                 elif event.hook in [3, 4]:   # OUTPUT, POSTROUTING
                     direction = 'Outbound'
-            elif event.event_type >= 10 and event.event_type <= 25:  # Layer-specific events
+            elif event.event_type >= 10 and event.event_type <= 41:  # Layer-specific events (INBOUND 10-25, OUTBOUND 30-41)
                 # Get layer from event type
                 layer = EVENT_TYPE_TO_LAYER.get(event.event_type, 'Unknown')
-                # Inbound layers: GRO, TC Ingress, Conntrack, Routing Decision, TCP/UDP, Socket
-                # All these are inbound for now
-                direction = 'Inbound'
+
+                # Detect direction based on event type range
+                if event.event_type >= 10 and event.event_type <= 25:
+                    # Inbound layers: GRO, TC Ingress, Conntrack, Routing Decision, TCP/UDP, Socket
+                    direction = 'Inbound'
+                elif event.event_type >= 30 and event.event_type <= 41:
+                    # Outbound layers: Application, TCP/UDP Output, Routing Lookup, TC Egress, Driver TX
+                    direction = 'Outbound'
+                else:
+                    # Fallback: use layer-based detection
+                    func_name_temp = event.function_name.decode('utf-8', errors='ignore').strip() if hasattr(event, 'function_name') else ''
+                    direction = detect_packet_direction(func_name_temp, layer, event.hook)
 
             # Create packet_key WITH direction
             packet_key = self._make_packet_key(

@@ -178,10 +178,12 @@ FUNCTION_TO_LAYER = {
     'tcp_sendmsg': 'Application',
     'udp_sendmsg': 'Application',
 
-    # TCP/UDP Output
-    'tcp_write_xmit': 'TCP/UDP Output',
-    'tcp_transmit_skb': 'TCP/UDP Output',
-    '__tcp_transmit_skb': 'TCP/UDP Output',
+    # TCP/UDP Output (multiple function names for same layer)
+    'tcp_write_xmit': 'TCP/UDP Output',         # Alternative TCP output function
+    'tcp_transmit_skb': 'TCP/UDP Output',       # Without underscore prefix
+    '__tcp_transmit_skb': 'TCP/UDP Output',     # With underscore prefix
+    'tcp_send_mss': 'TCP/UDP Output',           # MSS calculation
+    'tcp_send_ack': 'TCP/UDP Output',           # ACK transmission
     'udp_send_skb': 'TCP/UDP Output',
 
     # Routing Lookup (outbound)
