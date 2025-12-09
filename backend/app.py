@@ -1178,39 +1178,38 @@ class TraceSession:
             # ===== OUTBOUND LAYER HOOKS =====
             print("\n[*] Attaching OUTBOUND layer hooks...")
 
-            # Application Layer (Optional) - DISABLED: Can't correlate without SKB
-            # TODO: Fix packet correlation for Application layer (skb_addr=0 issue)
-            # try:
-            #     self.bpf_full.attach_kprobe(event="tcp_sendmsg", fn_name="kprobe__tcp_sendmsg")
-            #     print("    • tcp_sendmsg: Application TCP send")
-            # except:
-            #     print("    ✗ tcp_sendmsg: Not available")
-            #
-            # try:
-            #     self.bpf_full.attach_kprobe(event="udp_sendmsg", fn_name="kprobe__udp_sendmsg")
-            #     print("    • udp_sendmsg: Application UDP send")
-            # except:
-            #     print("    ✗ udp_sendmsg: Not available")
+            # Application Layer - tcp_sendmsg, udp_sendmsg
+            # NOTE: These have skb_addr=0, but we trace them anyway for visibility
+            try:
+                self.bpf_full.attach_kprobe(event="tcp_sendmsg", fn_name="kprobe__tcp_sendmsg")
+                print("    • tcp_sendmsg: Application TCP send")
+            except:
+                print("    ✗ tcp_sendmsg: Not available")
 
-            # Transport Layer Out - try multiple TCP functions
-            tcp_out_attached = False
-            for tcp_func in ["__tcp_transmit_skb", "tcp_write_xmit", "tcp_transmit_skb"]:
+            try:
+                self.bpf_full.attach_kprobe(event="udp_sendmsg", fn_name="kprobe__udp_sendmsg")
+                print("    • udp_sendmsg: Application UDP send")
+            except:
+                print("    ✗ udp_sendmsg: Not available")
+
+            # Transport Layer Out - TCP functions (try ALL, don't break early)
+            print("  [Transport Layer - TCP Output]")
+            tcp_funcs = [
+                ("tcp_write_xmit", "kprobe__tcp_write_xmit", "TCP write transmit queue"),
+                ("tcp_transmit_skb", "kprobe__tcp_transmit_skb", "TCP transmit SKB (wrapper)"),
+                ("__tcp_transmit_skb", "kprobe____tcp_transmit_skb", "TCP transmit SKB (core)"),
+                ("tcp_send_mss", "kprobe__tcp_send_mss", "TCP send MSS probe"),
+                ("tcp_send_ack", "kprobe__tcp_send_ack", "TCP send ACK"),
+            ]
+
+            for func_name, bpf_name, description in tcp_funcs:
                 try:
-                    if tcp_func == "__tcp_transmit_skb":
-                        self.bpf_full.attach_kprobe(event=tcp_func, fn_name="kprobe____tcp_transmit_skb")
-                    else:
-                        # For tcp_write_xmit or tcp_transmit_skb, we'll use the same BPF hook
-                        # but need to map them in event processing
-                        self.bpf_full.attach_kprobe(event=tcp_func, fn_name="kprobe____tcp_transmit_skb")
-                    print(f"    • {tcp_func}: TCP transport output")
-                    tcp_out_attached = True
-                    break
+                    self.bpf_full.attach_kprobe(event=func_name, fn_name=bpf_name)
+                    print(f"    • {func_name}: {description}")
                 except Exception as e:
-                    continue
+                    print(f"    ✗ {func_name}: Not available")
 
-            if not tcp_out_attached:
-                print("    ✗ TCP output: No suitable function found")
-
+            # Transport Layer Out - UDP
             try:
                 self.bpf_full.attach_kprobe(event="udp_send_skb", fn_name="kprobe__udp_send_skb")
                 print("    • udp_send_skb: UDP transport output")
@@ -1218,13 +1217,12 @@ class TraceSession:
                 print("    ✗ udp_send_skb: Not available")
 
             # Routing Layer Out
-            # DISABLED: ip_route_output_flow has no SKB (skb_addr=0) so can't correlate with packets
-            # try:
-            #     self.bpf_full.attach_kprobe(event="ip_route_output_flow", fn_name="kprobe__ip_route_output_flow")
-            #     self.bpf_full.attach_kretprobe(event="ip_route_output_flow", fn_name="kretprobe__ip_route_output_flow")
-            #     print("    • ip_route_output_flow: Outbound routing lookup")
-            # except:
-            #     print("    ✗ ip_route_output_flow: Not available")
+            print("  [Routing Layer - Outbound]")
+            try:
+                self.bpf_full.attach_kprobe(event="ip_route_output_flow", fn_name="kprobe__ip_route_output_flow")
+                print("    • ip_route_output_flow: Outbound routing lookup")
+            except:
+                print("    ✗ ip_route_output_flow: Not available")
 
             try:
                 self.bpf_full.attach_kprobe(event="ip_local_out", fn_name="kprobe__ip_local_out")
@@ -1238,14 +1236,28 @@ class TraceSession:
             except:
                 print("    ✗ dst_discard_out: Not available")
 
-            # TC Egress
+            # TC Egress / QDisc Layer
+            print("  [TC Egress / QDisc Layer]")
+            try:
+                self.bpf_full.attach_kprobe(event="sch_direct_xmit", fn_name="kprobe__sch_direct_xmit")
+                print("    • sch_direct_xmit: QDisc direct transmit")
+            except:
+                print("    ✗ sch_direct_xmit: Not available")
+
             try:
                 self.bpf_full.attach_kprobe(event="__dev_queue_xmit", fn_name="kprobe____dev_queue_xmit")
-                print("    • __dev_queue_xmit: TC egress / qdisc")
+                print("    • __dev_queue_xmit: Device queue transmit (core)")
             except:
                 print("    ✗ __dev_queue_xmit: Not available")
 
+            try:
+                self.bpf_full.attach_kprobe(event="dev_queue_xmit", fn_name="kprobe__dev_queue_xmit")
+                print("    • dev_queue_xmit: Device queue transmit (wrapper)")
+            except:
+                print("    ✗ dev_queue_xmit: Not available")
+
             # Driver TX
+            print("  [Driver TX Layer]")
             try:
                 self.bpf_full.attach_kprobe(event="dev_hard_start_xmit", fn_name="kprobe__dev_hard_start_xmit")
                 self.bpf_full.attach_kretprobe(event="dev_hard_start_xmit", fn_name="kretprobe__dev_hard_start_xmit")
