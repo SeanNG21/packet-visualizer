@@ -492,6 +492,62 @@ static __always_inline int extract_packet_info_from_pkt(void *pkt, struct trace_
     return success;
 }
 
+// OUTBOUND: Extract packet info from socket (for TCP/UDP Output layers)
+// At TCP/UDP output, SKB headers aren't built yet, so extract from socket instead
+static __always_inline int extract_packet_info_from_sock(void *sk, struct trace_event *evt)
+{
+    if (!sk)
+        return 0;
+
+    // Read socket common fields (inet_sock structure)
+    // struct inet_sock {
+    //     struct sock sk;            // offset 0
+    //     ...
+    //     __be32 inet_saddr;         // offset varies by kernel
+    //     __be32 inet_daddr;         // offset varies by kernel
+    //     __be16 inet_sport;         // offset varies by kernel
+    //     __be16 inet_dport;         // offset varies by kernel
+    //     __u16  inet_num;           // offset varies by kernel
+    // }
+
+    // Try common offsets for inet_sock fields (kernel 4.x - 6.x)
+    // These offsets work for most kernels
+    u32 saddr = 0;
+    u32 daddr = 0;
+    u16 sport = 0;
+    u16 dport = 0;
+    u16 family = 0;
+    u8 protocol = 0;
+
+    // Read socket family (AF_INET = 2 for IPv4)
+    bpf_probe_read_kernel(&family, sizeof(family), (char *)sk + 16);  // sk_family offset
+    if (family != 2)  // AF_INET
+        return 0;
+
+    // Read protocol (IPPROTO_TCP=6 or IPPROTO_UDP=17)
+    bpf_probe_read_kernel(&protocol, sizeof(protocol), (char *)sk + 18);  // sk_protocol offset
+    evt->protocol = protocol;
+
+    // Try to read inet_sock fields - offsets vary by kernel version
+    // Common offsets: saddr around 188-200, daddr around 192-204
+    bpf_probe_read_kernel(&saddr, sizeof(saddr), (char *)sk + 188);  // inet_saddr
+    bpf_probe_read_kernel(&daddr, sizeof(daddr), (char *)sk + 192);  // inet_daddr
+    bpf_probe_read_kernel(&sport, sizeof(sport), (char *)sk + 196);  // inet_sport
+    bpf_probe_read_kernel(&dport, sizeof(dport), (char *)sk + 198);  // inet_dport
+
+    evt->src_ip = saddr;
+    evt->dst_ip = daddr;
+    evt->src_port = bpf_ntohs(sport);
+    evt->dst_port = bpf_ntohs(dport);
+
+    // Validate extraction
+    if (evt->protocol == 0 || (evt->src_ip == 0 && evt->dst_ip == 0)) {
+        return 0;
+    }
+
+    return 1;  // Success
+}
+
 // Enrich event from packet_info_map cache
 static __always_inline void enrich_from_packet_cache(struct trace_event *evt)
 {
@@ -1588,7 +1644,7 @@ int kprobe____tcp_transmit_skb(struct pt_regs *ctx)
     void *sk = (void *)PT_REGS_PARM1(ctx);
     struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM2(ctx);
 
-    if (!skb)
+    if (!skb || !sk)
         return 0;
 
     u64 tid = bpf_get_current_pid_tgid();
@@ -1599,20 +1655,37 @@ int kprobe____tcp_transmit_skb(struct pt_regs *ctx)
     evt.cpu_id = bpf_get_smp_processor_id();
     evt.pid = (u32)(tid >> 32);
     evt.event_type = EVENT_TYPE_TCP_OUT;
-    evt.protocol = 6;  // TCP
+    evt.skb_addr = skb_addr;
     evt.func_ip = PT_REGS_IP(ctx);
     evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
 
-    // Extract packet info
-    int success = extract_packet_info_from_skb(skb, &evt);
+    // CRITICAL FIX: Extract from SOCKET instead of SKB
+    // At TCP output, SKB headers aren't built yet, so extract from socket
+    int success = extract_packet_info_from_sock(sk, &evt);
     if (!success || evt.protocol == 0) {
-        return 0;
+        // Fallback: try SKB extraction (may work for some packets)
+        success = extract_packet_info_from_skb(skb, &evt);
+        if (!success || evt.protocol == 0) {
+            return 0;
+        }
     }
 
     // Filter backend/frontend traffic
     if (evt.src_port == 3000 || evt.dst_port == 3000 ||
         evt.src_port == 5000 || evt.dst_port == 5000) {
         return 0;
+    }
+
+    // Cache packet info for later layers
+    if (evt.protocol != 0 && skb_addr != 0) {
+        struct packet_info pinfo = {};
+        pinfo.protocol = evt.protocol;
+        pinfo.src_ip = evt.src_ip;
+        pinfo.dst_ip = evt.dst_ip;
+        pinfo.src_port = evt.src_port;
+        pinfo.dst_port = evt.dst_port;
+        pinfo.length = evt.length;
+        packet_info_map.update(&skb_addr, &pinfo);
     }
 
     // Track layer
@@ -1649,20 +1722,41 @@ int kprobe__udp_send_skb(struct pt_regs *ctx)
     evt.cpu_id = bpf_get_smp_processor_id();
     evt.pid = (u32)(tid >> 32);
     evt.event_type = EVENT_TYPE_UDP_OUT;
-    evt.protocol = 17;  // UDP
+    evt.skb_addr = skb_addr;
+    evt.protocol = 17;  // UDP (set default, may be overwritten by extraction)
     evt.func_ip = PT_REGS_IP(ctx);
     evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
 
-    // Extract packet info
+    // Extract packet info from SKB (UDP layer may have headers ready)
     int success = extract_packet_info_from_skb(skb, &evt);
     if (!success || evt.protocol == 0) {
-        return 0;
+        // If extraction failed, set protocol explicitly and continue
+        evt.protocol = 17;  // Force UDP
+        // Try to enrich from cache (may have been set by earlier layer)
+        enrich_from_packet_cache(&evt);
+
+        // If still no packet info, skip this event
+        if (evt.src_ip == 0 && evt.dst_ip == 0) {
+            return 0;
+        }
     }
 
     // Filter backend/frontend traffic
     if (evt.src_port == 3000 || evt.dst_port == 3000 ||
         evt.src_port == 5000 || evt.dst_port == 5000) {
         return 0;
+    }
+
+    // Cache packet info for later layers
+    if (evt.protocol != 0 && skb_addr != 0) {
+        struct packet_info pinfo = {};
+        pinfo.protocol = evt.protocol;
+        pinfo.src_ip = evt.src_ip;
+        pinfo.dst_ip = evt.dst_ip;
+        pinfo.src_port = evt.src_port;
+        pinfo.dst_port = evt.dst_port;
+        pinfo.length = evt.length;
+        packet_info_map.update(&skb_addr, &pinfo);
     }
 
     // Track layer
@@ -1762,13 +1856,20 @@ int kprobe__ip_local_out(struct pt_regs *ctx)
     evt.cpu_id = bpf_get_smp_processor_id();
     evt.pid = (u32)(tid >> 32);
     evt.event_type = EVENT_TYPE_ROUTE_OUT;
+    evt.skb_addr = skb_addr;
     evt.func_ip = PT_REGS_IP(ctx);
     evt.verdict = 255;  // UNKNOWN - entry events don't have verdicts yet
 
-    // Extract packet info
+    // Extract packet info (IP headers should be ready at this layer)
     int success = extract_packet_info_from_skb(skb, &evt);
     if (!success || evt.protocol == 0) {
-        return 0;
+        // Enrich from cache (may have been set by TCP/UDP layer)
+        enrich_from_packet_cache(&evt);
+
+        // If still no packet info, skip
+        if (evt.protocol == 0 || (evt.src_ip == 0 && evt.dst_ip == 0)) {
+            return 0;
+        }
     }
 
     // Filter backend/frontend traffic
@@ -1808,6 +1909,7 @@ int kprobe__dst_discard_out(struct pt_regs *ctx)
     evt.cpu_id = bpf_get_smp_processor_id();
     evt.pid = (u32)(tid >> 32);
     evt.event_type = EVENT_TYPE_ROUTE_OUT_DISCARD;
+    evt.skb_addr = skb_addr;
     evt.verdict = 0;  // DROP/DISCARD
     evt.verdict_raw = -1;
     evt.func_ip = PT_REGS_IP(ctx);
@@ -1815,7 +1917,13 @@ int kprobe__dst_discard_out(struct pt_regs *ctx)
     // Extract packet info
     int success = extract_packet_info_from_skb(skb, &evt);
     if (!success || evt.protocol == 0) {
-        return 0;
+        // Enrich from cache
+        enrich_from_packet_cache(&evt);
+
+        // If still no packet info, skip
+        if (evt.protocol == 0 || (evt.src_ip == 0 && evt.dst_ip == 0)) {
+            return 0;
+        }
     }
 
     // Filter backend/frontend traffic

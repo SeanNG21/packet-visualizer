@@ -1180,12 +1180,13 @@ class TraceSession:
                 print("    ✗ udp_send_skb: Not available")
 
             # Routing Layer Out
-            try:
-                self.bpf_full.attach_kprobe(event="ip_route_output_flow", fn_name="kprobe__ip_route_output_flow")
-                self.bpf_full.attach_kretprobe(event="ip_route_output_flow", fn_name="kretprobe__ip_route_output_flow")
-                print("    • ip_route_output_flow: Outbound routing lookup")
-            except:
-                print("    ✗ ip_route_output_flow: Not available")
+            # DISABLED: ip_route_output_flow has no SKB (skb_addr=0) so can't correlate with packets
+            # try:
+            #     self.bpf_full.attach_kprobe(event="ip_route_output_flow", fn_name="kprobe__ip_route_output_flow")
+            #     self.bpf_full.attach_kretprobe(event="ip_route_output_flow", fn_name="kretprobe__ip_route_output_flow")
+            #     print("    • ip_route_output_flow: Outbound routing lookup")
+            # except:
+            #     print("    ✗ ip_route_output_flow: Not available")
 
             try:
                 self.bpf_full.attach_kprobe(event="ip_local_out", fn_name="kprobe__ip_local_out")
