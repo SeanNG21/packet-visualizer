@@ -372,8 +372,23 @@ class PacketTrace:
         self._func_last_seen = {}
 
     def add_nft_event(self, event: NFTEvent):
+        """
+        Add NFT event to trace.
 
+        CRITICAL: Also set direction based on hook if not already set.
+        This ensures packets with ONLY NFT events (no function calls)
+        still have correct direction.
+        """
         DEDUP_WINDOW_NS = 5000
+
+        # CRITICAL FIX: Set direction from NFT hook if not already set
+        if self.direction is None and event.hook != 255:
+            if event.hook in [0, 1, 2]:  # PREROUTING, INPUT, FORWARD
+                self.direction = 'Inbound'
+            elif event.hook in [3, 4]:  # OUTPUT, POSTROUTING
+                self.direction = 'Outbound'
+            else:
+                self.direction = 'Unknown'
 
         if event.expr_addr > 0:
             dedup_key = (event.skb_addr, event.expr_addr)
