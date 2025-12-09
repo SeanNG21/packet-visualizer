@@ -553,6 +553,19 @@ class PacketTrace:
         return types.get(trace_type, f"unknown_{trace_type}")
 
     @staticmethod
+    def _hook_str(hook: int) -> str:
+        """Map Netfilter hook number to hook name."""
+        hooks = {
+            0: "PREROUTING",
+            1: "INPUT",
+            2: "FORWARD",
+            3: "OUTPUT",
+            4: "POSTROUTING",
+            5: "INGRESS",
+        }
+        return hooks.get(hook, f"UNKNOWN_{hook}")
+
+    @staticmethod
     def _format_ip(ip: int) -> Optional[str]:
         if ip == 0:
             return None
