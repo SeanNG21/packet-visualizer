@@ -1140,18 +1140,19 @@ class TraceSession:
             # ===== OUTBOUND LAYER HOOKS =====
             print("\n[*] Attaching OUTBOUND layer hooks...")
 
-            # Application Layer (Optional)
-            try:
-                self.bpf_full.attach_kprobe(event="tcp_sendmsg", fn_name="kprobe__tcp_sendmsg")
-                print("    • tcp_sendmsg: Application TCP send")
-            except:
-                print("    ✗ tcp_sendmsg: Not available")
-
-            try:
-                self.bpf_full.attach_kprobe(event="udp_sendmsg", fn_name="kprobe__udp_sendmsg")
-                print("    • udp_sendmsg: Application UDP send")
-            except:
-                print("    ✗ udp_sendmsg: Not available")
+            # Application Layer (Optional) - DISABLED: Can't correlate without SKB
+            # TODO: Fix packet correlation for Application layer (skb_addr=0 issue)
+            # try:
+            #     self.bpf_full.attach_kprobe(event="tcp_sendmsg", fn_name="kprobe__tcp_sendmsg")
+            #     print("    • tcp_sendmsg: Application TCP send")
+            # except:
+            #     print("    ✗ tcp_sendmsg: Not available")
+            #
+            # try:
+            #     self.bpf_full.attach_kprobe(event="udp_sendmsg", fn_name="kprobe__udp_sendmsg")
+            #     print("    • udp_sendmsg: Application UDP send")
+            # except:
+            #     print("    ✗ udp_sendmsg: Not available")
 
             # Transport Layer Out - try multiple TCP functions
             tcp_out_attached = False
@@ -1624,7 +1625,7 @@ class TraceSession:
                 #           APP_TCP_SEND, APP_UDP_SEND, TCP_OUT, UDP_OUT, ROUTE_OUT_LOOKUP, ROUTE_OUT, TC_EGRESS_IN, DRIVER_TX
                 is_verdict_event = event.event_type in [
                     # INBOUND VERDICTS
-                    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_NAT_PRE_VERDICT, EVENT_TYPE_CT_VERDICT,
+                    EVENT_TYPE_TC_VERDICT, EVENT_TYPE_CT_VERDICT,
                     EVENT_TYPE_ROUTE_VERDICT, EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP,
                     # OUTBOUND VERDICTS
                     EVENT_TYPE_ROUTE_OUT_LOOKUP_VERDICT, EVENT_TYPE_ROUTE_OUT_DISCARD,
