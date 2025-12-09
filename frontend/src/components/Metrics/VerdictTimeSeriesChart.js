@@ -49,21 +49,21 @@ const VerdictTimeSeriesChart = () => {
       color: '#f56565', // Red
       icon: '❌'
     },
-    continue: {
-      label: 'CONTINUE',
-      color: '#ed8936', // Orange
-      icon: '➡️'
-    },
-    queue: {
-      label: 'QUEUE',
-      color: '#9f7aea', // Purple
-      icon: '📋'
-    },
-    other: {
-      label: 'OTHER',
-      color: '#a0aec0', // Gray
-      icon: '⚙️'
-    }
+    // continue: {
+    //   label: 'CONTINUE',
+    //   color: '#ed8936', // Orange
+    //   icon: '➡️'
+    // },
+    // queue: {
+    //   label: 'QUEUE',
+    //   color: '#9f7aea', // Purple
+    //   icon: '📋'
+    // },
+    // other: {
+    //   label: 'OTHER',
+    //   color: '#a0aec0', // Gray
+    //   icon: '⚙️'
+    // }
   };
 
   const fetchData = async () => {
@@ -253,7 +253,7 @@ const VerdictTimeSeriesChart = () => {
               {(summary.drop || 0).toLocaleString()}
             </div>
           </div>
-          <div style={{
+          {/* <div style={{
             background: 'linear-gradient(135deg, #ed8936 0%, #dd6b20 100%)',
             padding: '16px',
             borderRadius: '12px',
@@ -264,8 +264,8 @@ const VerdictTimeSeriesChart = () => {
             <div style={{ fontSize: '24px', fontWeight: '700' }}>
               {(summary.continue || 0).toLocaleString()}
             </div>
-          </div>
-          <div style={{
+          </div> */}
+          {/* <div style={{
             background: 'linear-gradient(135deg, #9f7aea 0%, #805ad5 100%)',
             padding: '16px',
             borderRadius: '12px',
@@ -276,7 +276,7 @@ const VerdictTimeSeriesChart = () => {
             <div style={{ fontSize: '24px', fontWeight: '700' }}>
               {(summary.queue || 0).toLocaleString()}
             </div>
-          </div>
+          </div> */}
         </div>
       )}
 
@@ -416,7 +416,7 @@ const VerdictTimeSeriesChart = () => {
                   activeDot={{ r: 6 }}
                 />
               )}
-              {visibleLines.continue && (
+              {/* {visibleLines.continue && (
                 <Line
                   type="monotone"
                   dataKey="continue"
@@ -450,7 +450,7 @@ const VerdictTimeSeriesChart = () => {
                   activeDot={{ r: 5 }}
                   strokeDasharray="3 3"
                 />
-              )}
+              )} */}
             </LineChart>
           </ResponsiveContainer>
         )}

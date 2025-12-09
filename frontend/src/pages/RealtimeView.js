@@ -525,12 +525,12 @@ function RealtimeView({ initialFilter = null, autoEnable = false }) {
                   const verdictDefinitions = [
                     { name: 'ACCEPT', color: '#28a745', icon: '✓', bgColor: 'rgba(40, 167, 69, 0.1)' },
                     { name: 'DROP', color: '#dc3545', icon: '✗', bgColor: 'rgba(220, 53, 69, 0.1)' },
-                    { name: 'STOLEN', color: '#6c757d', icon: '⚡', bgColor: 'rgba(108, 117, 125, 0.1)' },
-                    { name: 'QUEUE', color: '#ffc107', icon: '⏸', bgColor: 'rgba(255, 193, 7, 0.1)' },
-                    { name: 'REPEAT', color: '#17a2b8', icon: '🔄', bgColor: 'rgba(23, 162, 184, 0.1)' },
-                    { name: 'STOP', color: '#fd7e14', icon: '⏹', bgColor: 'rgba(253, 126, 20, 0.1)' },
+                    // { name: 'STOLEN', color: '#6c757d', icon: '⚡', bgColor: 'rgba(108, 117, 125, 0.1)' },
+                    // { name: 'QUEUE', color: '#ffc107', icon: '⏸', bgColor: 'rgba(255, 193, 7, 0.1)' },
+                    // { name: 'REPEAT', color: '#17a2b8', icon: '🔄', bgColor: 'rgba(23, 162, 184, 0.1)' },
+                    // { name: 'STOP', color: '#fd7e14', icon: '⏹', bgColor: 'rgba(253, 126, 20, 0.1)' },
                     { name: 'CONTINUE', color: '#6610f2', icon: '⏩', bgColor: 'rgba(102, 16, 242, 0.1)' },
-                    { name: 'RETURN', color: '#e83e8c', icon: '↩', bgColor: 'rgba(232, 62, 140, 0.1)' },
+                    // { name: 'RETURN', color: '#e83e8c', icon: '↩', bgColor: 'rgba(232, 62, 140, 0.1)' },
                     { name: 'JUMP', color: '#20c997', icon: '↗', bgColor: 'rgba(32, 201, 151, 0.1)' },
                     { name: 'GOTO', color: '#fd7e14', icon: '➜', bgColor: 'rgba(253, 126, 20, 0.1)' },
                     { name: 'BREAK', color: '#6f42c1', icon: '⏸', bgColor: 'rgba(111, 66, 193, 0.1)' }
