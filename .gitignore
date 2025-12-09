@@ -10,6 +10,7 @@ __pycache__/
 # C extensions
 *.so
 backend/data/
+backend/nft_tracer.db
 # Virtual environments
 venv/
 env/
