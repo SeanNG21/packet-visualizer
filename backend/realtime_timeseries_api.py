@@ -124,15 +124,15 @@ def get_realtime_packet_metrics(user=None):
         buckets = []
         for metric in metrics:
             buckets.append({
-                'start': datetime.fromtimestamp(metric.bucket_start_ts).isoformat(),
-                'end': datetime.fromtimestamp(metric.bucket_end_ts).isoformat(),
+                'start': datetime.utcfromtimestamp(metric.bucket_start_ts).isoformat() + 'Z',  # FIXED: Use UTC and add 'Z' suffix
+                'end': datetime.utcfromtimestamp(metric.bucket_end_ts).isoformat() + 'Z',      # FIXED: Use UTC and add 'Z' suffix
                 'total_packets': metric.total_packets
             })
 
         return jsonify({
             'source': 'realtime_tracer',  # Indicate this is from realtime tracer
-            'from': from_dt.isoformat(),
-            'to': to_dt.isoformat(),
+            'from': from_dt.isoformat() + 'Z',  # Add 'Z' suffix to indicate UTC
+            'to': to_dt.isoformat() + 'Z',      # Add 'Z' suffix to indicate UTC
             'total_buckets': len(buckets),
             'total_packets': total_packets,
             'buckets': buckets
@@ -194,8 +194,8 @@ def get_realtime_verdict_metrics(user=None):
         buckets = []
         for metric in metrics:
             buckets.append({
-                'start': datetime.fromtimestamp(metric.bucket_start_ts).isoformat(),
-                'end': datetime.fromtimestamp(metric.bucket_end_ts).isoformat(),
+                'start': datetime.utcfromtimestamp(metric.bucket_start_ts).isoformat() + 'Z',  # FIXED: Use UTC and add 'Z' suffix
+                'end': datetime.utcfromtimestamp(metric.bucket_end_ts).isoformat() + 'Z',      # FIXED: Use UTC and add 'Z' suffix
                 'accept': metric.verdict_accept,
                 'drop': metric.verdict_drop,
                 'continue': metric.verdict_continue,
@@ -207,8 +207,8 @@ def get_realtime_verdict_metrics(user=None):
 
         return jsonify({
             'source': 'realtime_tracer',  # Indicate this is from realtime tracer
-            'from': from_dt.isoformat(),
-            'to': to_dt.isoformat(),
+            'from': from_dt.isoformat() + 'Z',  # Add 'Z' suffix to indicate UTC
+            'to': to_dt.isoformat() + 'Z',      # Add 'Z' suffix to indicate UTC
             'total_buckets': len(buckets),
             'totals': totals,
             'buckets': buckets

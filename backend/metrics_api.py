@@ -128,14 +128,14 @@ def get_packet_metrics(user=None):
         buckets = []
         for metric in metrics:
             buckets.append({
-                'start': metric.bucket_start.isoformat(),
-                'end': metric.bucket_end.isoformat(),
+                'start': metric.bucket_start.isoformat() + 'Z',  # Add 'Z' suffix to indicate UTC
+                'end': metric.bucket_end.isoformat() + 'Z',      # Add 'Z' suffix to indicate UTC
                 'total_packets': metric.total_packets
             })
 
         return jsonify({
-            'from': from_dt.isoformat(),
-            'to': to_dt.isoformat(),
+            'from': from_dt.isoformat() + 'Z',  # Add 'Z' suffix to indicate UTC
+            'to': to_dt.isoformat() + 'Z',      # Add 'Z' suffix to indicate UTC
             'total_buckets': len(buckets),
             'total_packets': total_packets,
             'buckets': buckets
@@ -216,8 +216,8 @@ def get_verdict_metrics(user=None):
         buckets = []
         for metric in metrics:
             buckets.append({
-                'start': metric.bucket_start.isoformat(),
-                'end': metric.bucket_end.isoformat(),
+                'start': metric.bucket_start.isoformat() + 'Z',  # Add 'Z' suffix to indicate UTC
+                'end': metric.bucket_end.isoformat() + 'Z',      # Add 'Z' suffix to indicate UTC
                 'accept': metric.accept_count,
                 'drop': metric.drop_count,
                 'continue': metric.continue_count,
@@ -232,8 +232,8 @@ def get_verdict_metrics(user=None):
             })
 
         return jsonify({
-            'from': from_dt.isoformat(),
-            'to': to_dt.isoformat(),
+            'from': from_dt.isoformat() + 'Z',  # Add 'Z' suffix to indicate UTC
+            'to': to_dt.isoformat() + 'Z',      # Add 'Z' suffix to indicate UTC
             'total_buckets': len(buckets),
             'totals': totals,
             'buckets': buckets

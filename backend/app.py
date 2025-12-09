@@ -1291,6 +1291,11 @@ class TraceSession:
         self.cleanup_thread.daemon = True
         self.cleanup_thread.start()
 
+        # START: Activate session engine logging for JSONL export
+        if self.session_engine:
+            self.session_engine.start_logging()
+            print(f"[✓] Session engine event logging started: {self.session_engine.log_file_path}")
+
         print("[✓] FULL MODE READY!")
         return True
 
@@ -1330,11 +1335,12 @@ class TraceSession:
         # Cleanup session engine if exists
         if hasattr(self, 'session_engine') and self.session_engine:
             try:
-                # Close any open log files
-                if hasattr(self.session_engine, '_log_file'):
-                    self.session_engine._log_file.close()
+                # Stop event logging (closes JSONL file)
+                self.session_engine.stop_logging()
+                print(f"[✓] Session engine logging stopped. Events logged: {self.session_engine.event_logger.events_logged if self.session_engine.event_logger else 0}")
                 self.session_engine = None
-            except:
+            except Exception as e:
+                print(f"[Warning] Error stopping session engine: {e}")
                 pass
 
         if self.bpf_nft:
@@ -1541,6 +1547,9 @@ class TraceSession:
 
                 # CRITICAL: Function call events NEVER have verdicts!
                 # Only layer verdict events (TC_VERDICT, CT_VERDICT, etc.) have verdicts
+                hook_value = event.hook if hasattr(event, 'hook') else 255
+                hook_name = PacketTrace._hook_str(hook_value) if hook_value != 255 else "UNKNOWN"
+
                 universal_event = UniversalEvent(
                     timestamp=event.timestamp, cpu_id=event.cpu_id, pid=event.pid,
                     skb_addr=event.skb_addr, func_name=func_name,
@@ -1550,8 +1559,39 @@ class TraceSession:
                     verdict=255,  # NO verdict for function calls
                     error_code=0  # NO error_code for function calls
                 )
-                hook_value = event.hook if hasattr(event, 'hook') else 255
                 trace.add_universal_event(universal_event, hook=hook_value)
+
+                # NEW: Feed event to session engine for JSONL logging
+                if self.session_engine:
+                    try:
+                        unified_event = UnifiedEvent(
+                            timestamp=event.timestamp,
+                            session_id=self.session_id,
+                            skb_addr=event.skb_addr,
+                            event_type=EVENT_TYPE_FUNCTION_CALL,
+                            func_name=func_name,
+                            function=func_name,
+                            hook=hook_value,
+                            hook_name=hook_name,
+                            layer=layer,
+                            trace_type="function_call",
+                            verdict=255,
+                            verdict_name="UNKNOWN",
+                            protocol=event.protocol,
+                            src_ip=event.src_ip,
+                            dst_ip=event.dst_ip,
+                            src_port=event.src_port,
+                            dst_port=event.dst_port,
+                            direction=direction,
+                            error_code=0,
+                            pid=event.pid,
+                            cpu_id=event.cpu_id,
+                            comm=event.comm.decode('utf-8', errors='ignore'),
+                            length=event.length
+                        )
+                        self.session_engine.process_unified_event(unified_event)
+                    except Exception as e:
+                        pass  # Don't let logging errors break tracing
 
                 if REALTIME_AVAILABLE and realtime:
                     try:
@@ -1642,17 +1682,53 @@ class TraceSession:
                     if verdict_name == 'DROP':
                         self.drops_by_layer[layer] += 1
 
+                hook_value = event.hook if hasattr(event, 'hook') else 255
+                hook_name = PacketTrace._hook_str(hook_value) if hook_value != 255 else "UNKNOWN"
+                verdict_value = event.verdict if is_verdict_event else 255
+                verdict_name = PacketTrace._verdict_str(verdict_value) if verdict_value != 255 else "UNKNOWN"
+
                 universal_event = UniversalEvent(
                     timestamp=event.timestamp, cpu_id=event.cpu_id, pid=event.pid,
                     skb_addr=event.skb_addr, func_name=func_name,
                     protocol=event.protocol, src_ip=event.src_ip, dst_ip=event.dst_ip,
                     src_port=event.src_port, dst_port=event.dst_port,
                     length=event.length, comm=event.comm.decode('utf-8', errors='ignore'),
-                    verdict=event.verdict if is_verdict_event else 255,
+                    verdict=verdict_value,
                     error_code=event.error_code if is_verdict_event else 0
                 )
-                hook_value = event.hook if hasattr(event, 'hook') else 255
                 trace.add_universal_event(universal_event, hook=hook_value)
+
+                # NEW: Feed event to session engine for JSONL logging
+                if self.session_engine:
+                    try:
+                        unified_event = UnifiedEvent(
+                            timestamp=event.timestamp,
+                            session_id=self.session_id,
+                            skb_addr=event.skb_addr,
+                            event_type=event.event_type,
+                            func_name=func_name,
+                            function=func_name,
+                            hook=hook_value,
+                            hook_name=hook_name,
+                            layer=layer,
+                            trace_type="verdict" if is_verdict_event else "layer_entry",
+                            verdict=verdict_value,
+                            verdict_name=verdict_name,
+                            protocol=event.protocol,
+                            src_ip=event.src_ip,
+                            dst_ip=event.dst_ip,
+                            src_port=event.src_port,
+                            dst_port=event.dst_port,
+                            direction=direction,
+                            error_code=event.error_code if is_verdict_event else 0,
+                            pid=event.pid,
+                            cpu_id=event.cpu_id,
+                            comm=event.comm.decode('utf-8', errors='ignore'),
+                            length=event.length
+                        )
+                        self.session_engine.process_unified_event(unified_event)
+                    except Exception as e:
+                        pass  # Don't let logging errors break tracing
 
                 # Send to realtime if available
                 if REALTIME_AVAILABLE and realtime:
@@ -1693,6 +1769,73 @@ class TraceSession:
                 if event.event_type == 1 and event.verdict != 255:  # chain_exit (event_type = 1)
                     verdict_name = PacketTrace._verdict_str(event.verdict)
                     self.nft_verdicts[verdict_name] += 1
+
+                # NEW: Feed NFT event to session engine for JSONL logging
+                if self.session_engine:
+                    try:
+                        # Map trace_type: 0=chain_exit, 1=rule_eval, 2=hook_exit
+                        trace_type_val = event.event_type - 1
+                        trace_type_map = {0: "chain_exit", 1: "rule_eval", 2: "hook_exit"}
+                        trace_type_str = trace_type_map.get(trace_type_val, f"unknown_{trace_type_val}")
+
+                        # Map NFT events to Netfilter layer based on hook
+                        hook_layer_map = {
+                            0: 'Netfilter PREROUTING',
+                            1: 'Netfilter INPUT',
+                            2: 'Netfilter FORWARD',
+                            3: 'Netfilter OUTPUT',
+                            4: 'Netfilter POSTROUTING',
+                        }
+                        nft_layer = hook_layer_map.get(event.hook, 'Netfilter')
+
+                        # Detect direction based on hook
+                        if event.hook in [0, 1, 2]:  # PREROUTING, INPUT, FORWARD
+                            nft_direction = 'Inbound'
+                        elif event.hook in [3, 4]:   # OUTPUT, POSTROUTING
+                            nft_direction = 'Outbound'
+                        else:
+                            nft_direction = 'Unknown'
+
+                        hook_name = PacketTrace._hook_str(event.hook)
+                        verdict_val = event.verdict if event.verdict != 255 else 255
+                        verdict_name_str = PacketTrace._verdict_str(verdict_val) if verdict_val != 255 else "UNKNOWN"
+
+                        unified_event = UnifiedEvent(
+                            timestamp=event.timestamp,
+                            session_id=self.session_id,
+                            skb_addr=event.skb_addr,
+                            event_type=event.event_type,
+                            func_name='nft_do_chain',
+                            function='nft_do_chain',
+                            hook=event.hook,
+                            hook_name=hook_name,
+                            layer=nft_layer,
+                            trace_type=trace_type_str,
+                            verdict=verdict_val,
+                            verdict_name=verdict_name_str,
+                            verdict_raw=event.verdict_raw,
+                            protocol=event.protocol,
+                            src_ip=event.src_ip,
+                            dst_ip=event.dst_ip,
+                            src_port=event.src_port,
+                            dst_port=event.dst_port,
+                            direction=nft_direction,
+                            error_code=0,
+                            chain_addr=event.chain_addr,
+                            expr_addr=event.expr_addr,
+                            chain_depth=event.chain_depth,
+                            rule_seq=event.rule_seq,
+                            rule_handle=event.rule_handle,
+                            queue_num=event.queue_num,
+                            has_queue_bypass=event.has_queue_bypass,
+                            pid=event.pid,
+                            cpu_id=event.cpu_id,
+                            comm=event.comm.decode('utf-8', errors='ignore'),
+                            length=0  # NFT events don't have length
+                        )
+                        self.session_engine.process_unified_event(unified_event)
+                    except Exception as e:
+                        pass  # Don't let logging errors break tracing
 
                 if REALTIME_AVAILABLE and realtime:
                     try:
