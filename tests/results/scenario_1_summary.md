@@ -1,11 +1,11 @@
 # Scenario 4.3.1 - DB Server Monitoring
 
-**Generated:** 2025-12-08 02:46:41  
-**Test Duration:** 30.38s
+**Generated:** 2025-12-10 00:11:46  
+**Test Duration:** 0.00s
 
 ## Executive Summary
 
-- **Detection Accuracy:** 100.00%
+- **Detection Accuracy:** 0.00%
 - **Detection Latency:** 0.00ms
 - **False Positives:** NO ✓
 - **DROP Record Completeness:** 0.00%
@@ -24,14 +24,14 @@
 
 | Metric | Value |
 |--------|-------|
-| Total Packets Sent | 650 |
-| Packets Detected | 23399 |
-| Drops Expected | 500 |
-| Drops Detected | 500 |
-| Drop Accuracy | 100.00% |
-| Accepts Expected | 150 |
-| Accepts Detected | 150 |
-| Accept Accuracy | 100.00% |
+| Total Packets Sent | 0 |
+| Packets Detected | 0 |
+| Drops Expected | 0 |
+| Drops Detected | 0 |
+| Drop Accuracy | 0.00% |
+| Accepts Expected | 0 |
+| Accepts Detected | 0 |
+| Accept Accuracy | 0.00% |
 | Unique Source IPs | 0 |
 
 ## Scenario 4.3.1 - Đánh Giá Chi Tiết
@@ -55,18 +55,12 @@
 |--------|-------|
 | CPU Usage (Avg) | 0.00% |
 | CPU Usage (Max) | 0.00% |
-| Execution Time | 30.38s |
+| Execution Time | 0.00s |
 
 ## Verdict Breakdown
 
-| Verdict | Count |
-|---------|-------|
-| ACCEPT | 150 |
-| DROP | 500 |
 
 ## Key Findings
 
-- ✓ Excellent DROP detection accuracy
 - ✓ No false positives detected
-- ✓ Very fast detection latency
 

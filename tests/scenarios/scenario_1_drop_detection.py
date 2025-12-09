@@ -894,178 +894,178 @@ class DBServerMonitoringTest:
         cpu_before, _ = self.measure_system_resources()
 
         # Start NFT Tracer
-        nft_session = self.start_nft_tracer_realtime(session_id)
+        # nft_session = self.start_nft_tracer_realtime(session_id)
 
-        if nft_session:
-            time.sleep(2)
+     
+        time.sleep(2)
 
-            # Phase 1: Baseline (legitimate traffic at normal rate)
-            print("\n--- Phase 1: Baseline Traffic (Legitimate, Normal Rate) ---")
-            print("  Purpose: Establish baseline traffic pattern from whitelist IP")
-            baseline_count = 50
-            baseline_sent = self.generate_whitelist_traffic(baseline_count)
+        # Phase 1: Baseline (legitimate traffic at normal rate)
+        print("\n--- Phase 1: Baseline Traffic (Legitimate, Normal Rate) ---")
+        print("  Purpose: Establish baseline traffic pattern from whitelist IP")
+        baseline_count = 50
+        baseline_sent = self.generate_whitelist_traffic(baseline_count)
 
-            time.sleep(2)
+        time.sleep(2)
 
-            # Phase 2: Legitimate Spike (high traffic from whitelist IP)
-            print("\n--- Phase 2: Legitimate Spike (Whitelist IP, High Rate) ---")
-            print("  Purpose: Test for false positives - should NOT flag as attack")
-            legit_spike_count = 100
-            legit_spike_sent = self.generate_whitelist_traffic(legit_spike_count)
+        # Phase 2: Legitimate Spike (high traffic from whitelist IP)
+        print("\n--- Phase 2: Legitimate Spike (Whitelist IP, High Rate) ---")
+        print("  Purpose: Test for false positives - should NOT flag as attack")
+        legit_spike_count = 100
+        legit_spike_sent = self.generate_whitelist_traffic(legit_spike_count)
 
-            time.sleep(2)
+        time.sleep(2)
 
-            # Phase 3: Attack Spike (traffic from non-whitelist IPs)
-            print("\n--- Phase 3: Attack Spike (Random Source IPs) ---")
-            print("  Purpose: Simulate distributed attack - should be detected and dropped")
+        # Phase 3: Attack Spike (traffic from non-whitelist IPs)
+        print("\n--- Phase 3: Attack Spike (Random Source IPs) ---")
+        print("  Purpose: Simulate distributed attack - should be detected and dropped")
 
-            # Record attack start time for latency calculation
-            attack_start_ts = time.time()
+        # Record attack start time for latency calculation
+        attack_start_ts = time.time()
 
-            attack_count = 500  # Full attack simulation
-            attack_sent, unique_ips = self.generate_random_source_traffic(attack_count)
+        attack_count = 500  # Full attack simulation
+        attack_sent, unique_ips = self.generate_random_source_traffic(attack_count)
 
-            time.sleep(5)  # Wait for packets to be processed
+        time.sleep(5)  # Wait for packets to be processed
 
-            # Get nftables counters
-            print("\n--- Nftables Counters ---")
-            nft_accept, nft_drop = self.get_nftables_counters()
-            print(f"  Nftables ACCEPT counter: {nft_accept}")
-            print(f"  Nftables DROP counter: {nft_drop}")
+        # Get nftables counters
+        print("\n--- Nftables Counters ---")
+        nft_accept, nft_drop = self.get_nftables_counters()
+        print(f"  Nftables ACCEPT counter: {nft_accept}")
+        print(f"  Nftables DROP counter: {nft_drop}")
 
-            # Stop NFT Tracer and get API stats
-            api_stats = self.stop_nft_tracer(nft_session)
+        # # Stop NFT Tracer and get API stats
+        # api_stats = self.stop_nft_tracer(nft_session)
 
-            # Disconnect WebSocket
-            self.disconnect_websocket()
+        # Disconnect WebSocket
+        self.disconnect_websocket()
 
-            cpu_after, _ = self.measure_system_resources()
-            execution_time = time.time() - start_time
+        cpu_after, _ = self.measure_system_resources()
+        execution_time = time.time() - start_time
 
-            # Analyze realtime events (with API stats as primary source, nftables as fallback)
-            analysis = self.analyze_realtime_events(nft_accept, nft_drop, attack_start_ts, api_stats)
+        # Analyze realtime events (with API stats as primary source, nftables as fallback)
+        # analysis = self.analyze_realtime_events(nft_accept, nft_drop, attack_start_ts, api_stats)
 
-            # Store analysis for report generation
-            self.analysis = analysis
+        # Store analysis for report generation
+        # self.analysis = analysis
 
-            # Calculate metrics
-            total_sent = baseline_sent + legit_spike_sent + attack_sent
-            expected_accepts = baseline_sent + legit_spike_sent  # Both phases should be accepted
-            expected_drops = attack_sent  # Attack phase should be dropped
+        # # Calculate metrics
+        # total_sent = baseline_sent + legit_spike_sent + attack_sent
+        # expected_accepts = baseline_sent + legit_spike_sent  # Both phases should be accepted
+        # expected_drops = attack_sent  # Attack phase should be dropped
 
-            drops_detected = analysis['drops']
-            accepts_detected = analysis['accepts']
+        # drops_detected = analysis['drops']
+        # accepts_detected = analysis['accepts']
 
-            # Calculate accuracy
-            if expected_drops > 0:
-                drop_accuracy = (drops_detected / expected_drops) * 100.0
-            else:
-                drop_accuracy = 0.0
+        # # Calculate accuracy
+        # if expected_drops > 0:
+        #     drop_accuracy = (drops_detected / expected_drops) * 100.0
+        # else:
+        #     drop_accuracy = 0.0
 
-            if total_sent > 0:
-                overall_accuracy = ((drops_detected + accepts_detected) / total_sent) * 100.0
-            else:
-                overall_accuracy = 0.0
+        # if total_sent > 0:
+        #     overall_accuracy = ((drops_detected + accepts_detected) / total_sent) * 100.0
+        # else:
+        #     overall_accuracy = 0.0
 
-            # Store result
-            result = TestResult(
-                test_case="DB_Server_Monitoring",
-                tool="NFT Tracer Realtime",
-                packets_sent=total_sent,
-                packets_detected=analysis['total_packets'],
-                drops_detected=drops_detected,
-                drops_expected=expected_drops,
-                accepts_detected=accepts_detected,
-                accepts_expected=expected_accepts,
-                detection_accuracy=overall_accuracy,
-                cpu_usage_avg=(cpu_before + cpu_after) / 2,
-                cpu_usage_max=max(cpu_before, cpu_after),
-                memory_mb=0.0,
-                execution_time_sec=execution_time,
-                unique_source_ips=analysis['unique_ips'],
-                timestamp=datetime.now().isoformat(),
-                verdict_breakdown=analysis['verdict_counts'],
-                nftables_counter_drop=nft_drop,
-                nftables_counter_accept=nft_accept,
-                detection_latency_ms=analysis['detection_latency_ms'],
-                spike_false_positive=analysis['spike_false_positive'],
-                drop_record_completeness=analysis['drop_record_completeness']
-            )
+        # # Store result
+        # # result = TestResult(
+        #     test_case="DB_Server_Monitoring",
+        #     tool="NFT Tracer Realtime",
+        #     packets_sent=total_sent,
+        #     packets_detected=analysis['total_packets'],
+        #     drops_detected=drops_detected,
+        #     drops_expected=expected_drops,
+        #     accepts_detected=accepts_detected,
+        #     accepts_expected=expected_accepts,
+        #     detection_accuracy=overall_accuracy,
+        #     cpu_usage_avg=(cpu_before + cpu_after) / 2,
+        #     cpu_usage_max=max(cpu_before, cpu_after),
+        #     memory_mb=0.0,
+        #     execution_time_sec=execution_time,
+        #     unique_source_ips=analysis['unique_ips'],
+        #     timestamp=datetime.now().isoformat(),
+        #     verdict_breakdown=analysis['verdict_counts'],
+        #     nftables_counter_drop=nft_drop,
+        #     nftables_counter_accept=nft_accept,
+        #     detection_latency_ms=analysis['detection_latency_ms'],
+        #     spike_false_positive=analysis['spike_false_positive'],
+        #     drop_record_completeness=analysis['drop_record_completeness']
+        # )
 
-            self.results.append(result)
+        # self.results.append(result)
 
-            # Print results
-            print("\n" + "=" * 80)
-            print("TEST RESULTS")
-            print("=" * 80)
-            print(f"\nTraffic Generated (3 Phases):")
-            print(f"  Phase 1 - Baseline: {baseline_sent} packets (whitelist IP, normal rate)")
-            print(f"  Phase 2 - Legitimate Spike: {legit_spike_sent} packets (whitelist IP, high rate)")
-            print(f"  Phase 3 - Attack Spike: {attack_sent} packets (random IPs)")
-            print(f"  Total Sent: {total_sent} packets")
-            print(f"\n  Expected Results:")
-            print(f"    - Accepts: {expected_accepts} packets (Phase 1 + Phase 2)")
-            print(f"    - Drops: {expected_drops} packets (Phase 3)")
+        # Print results
+        print("\n" + "=" * 80)
+        print("TEST RESULTS")
+        print("=" * 80)
+        print(f"\nTraffic Generated (3 Phases):")
+        print(f"  Phase 1 - Baseline: {baseline_sent} packets (whitelist IP, normal rate)")
+        print(f"  Phase 2 - Legitimate Spike: {legit_spike_sent} packets (whitelist IP, high rate)")
+        print(f"  Phase 3 - Attack Spike: {attack_sent} packets (random IPs)")
+        # print(f"  Total Sent: {total_sent} packets")
+        # print(f"\n  Expected Results:")
+        # print(f"    - Accepts: {expected_accepts} packets (Phase 1 + Phase 2)")
+        # print(f"    - Drops: {expected_drops} packets (Phase 3)")
 
-            print(f"\nNFT Tracer Detection:")
-            print(f"  Data Source: {analysis.get('source', 'unknown')}")
-            print(f"  Total Packets Detected: {analysis['total_packets']}")
-            print(f"  Drops Detected: {drops_detected} / {expected_drops} expected")
-            print(f"  Accepts Detected: {accepts_detected} / {expected_accepts} expected")
-            print(f"  Unique Source IPs: {analysis['unique_ips']}")
-            print(f"  Verdict Breakdown: {analysis['verdict_counts']}")
+        # print(f"\nNFT Tracer Detection:")
+        # print(f"  Data Source: {analysis.get('source', 'unknown')}")
+        # print(f"  Total Packets Detected: {analysis['total_packets']}")
+        # print(f"  Drops Detected: {drops_detected} / {expected_drops} expected")
+        # print(f"  Accepts Detected: {accepts_detected} / {expected_accepts} expected")
+        # print(f"  Unique Source IPs: {analysis['unique_ips']}")
+        # print(f"  Verdict Breakdown: {analysis['verdict_counts']}")
 
-            # Explain discrepancy if using nftables counters
-            if analysis.get('source') == 'nftables_counters':
-                print(f"\n  ℹ Note: Using nftables counters because:")
-                print(f"     - eBPF hooks run in host namespace")
-                print(f"     - Cannot see traffic inside network namespaces")
-                print(f"     - This is expected behavior for namespace isolation")
+        # Explain discrepancy if using nftables counters
+        # if analysis.get('source') == 'nftables_counters':
+        #     print(f"\n  ℹ Note: Using nftables counters because:")
+        #     print(f"     - eBPF hooks run in host namespace")
+        #     print(f"     - Cannot see traffic inside network namespaces")
+        #     print(f"     - This is expected behavior for namespace isolation")
 
-            print(f"\nNftables Counters:")
-            print(f"  ACCEPT counter: {nft_accept}")
-            print(f"  DROP counter: {nft_drop}")
+        print(f"\nNftables Counters:")
+        print(f"  ACCEPT counter: {nft_accept}")
+        print(f"  DROP counter: {nft_drop}")
 
-            print(f"\nAccuracy:")
-            print(f"  Drop Detection Accuracy: {drop_accuracy:.2f}%")
-            print(f"  Overall Detection Accuracy: {overall_accuracy:.2f}%")
+        # print(f"\nAccuracy:")
+        # print(f"  Drop Detection Accuracy: {drop_accuracy:.2f}%")
+        # print(f"  Overall Detection Accuracy: {overall_accuracy:.2f}%")
 
-            print(f"\nPerformance:")
-            print(f"  CPU Usage: {result.cpu_usage_avg:.2f}%")
-            print(f"  Execution Time: {execution_time:.2f}s")
+        # print(f"\nPerformance:")
+        # print(f"  CPU Usage: {result.cpu_usage_avg:.2f}%")
+        # print(f"  Execution Time: {execution_time:.2f}s")
 
-            # New metrics from scenario 4.3.1
-            print(f"\nScenario 4.3.1 Metrics:")
-            print(f"  1. Detection Latency: {result.detection_latency_ms:.2f}ms")
-            print(f"     (Time from attack start to first DROP from non-whitelist IP)")
+        # # New metrics from scenario 4.3.1
+        # print(f"\nScenario 4.3.1 Metrics:")
+        # print(f"  1. Detection Latency: {result.detection_latency_ms:.2f}ms")
+        # print(f"     (Time from attack start to first DROP from non-whitelist IP)")
 
-            print(f"\n  2. Legitimate Spike False Positive: {'YES ❌' if result.spike_false_positive else 'NO ✓'}")
-            print(f"     (Did system incorrectly flag Phase 2 legitimate spike as anomaly?)")
+        # print(f"\n  2. Legitimate Spike False Positive: {'YES ❌' if result.spike_false_positive else 'NO ✓'}")
+        # print(f"     (Did system incorrectly flag Phase 2 legitimate spike as anomaly?)")
 
-            print(f"\n  3. DROP Record Completeness: {result.drop_record_completeness:.2f}%")
-            print(f"     (% of DROP events with complete info: src_ip, dst_ip, ports, comm)")
+        # print(f"\n  3. DROP Record Completeness: {result.drop_record_completeness:.2f}%")
+        # print(f"     (% of DROP events with complete info: src_ip, dst_ip, ports, comm)")
 
-            # Compare with nftables counters
-            print(f"\nComparison with Nftables Counters:")
-            if nft_drop > 0:
-                nft_comparison = (drops_detected / nft_drop) * 100.0
-                print(f"  NFT Tracer detected {nft_comparison:.2f}% of nftables DROP counter")
+        # # Compare with nftables counters
+        # print(f"\nComparison with Nftables Counters:")
+        # if nft_drop > 0:
+        #     nft_comparison = (drops_detected / nft_drop) * 100.0
+        #     print(f"  NFT Tracer detected {nft_comparison:.2f}% of nftables DROP counter")
 
-            if nft_accept > 0:
-                nft_accept_comparison = (accepts_detected / nft_accept) * 100.0
-                print(f"  NFT Tracer detected {nft_accept_comparison:.2f}% of nftables ACCEPT counter")
+        # if nft_accept > 0:
+        #     nft_accept_comparison = (accepts_detected / nft_accept) * 100.0
+        #     print(f"  NFT Tracer detected {nft_accept_comparison:.2f}% of nftables ACCEPT counter")
 
-            # Analysis notes
-            print(f"\n" + "=" * 80)
-            print("ANALYSIS NOTES")
-            print("=" * 80)
+        # Analysis notes
+        print(f"\n" + "=" * 80)
+        print("ANALYSIS NOTES")
+        print("=" * 80)
 
-            # Explain packet loss
-            packets_lost = attack_sent - nft_drop
-            loss_rate = (packets_lost / attack_sent * 100) if attack_sent > 0 else 0
-            actual_rate = (nft_drop / attack_sent * 100) if attack_sent > 0 else 0
+        # Explain packet loss
+        packets_lost = attack_sent - nft_drop
+        loss_rate = (packets_lost / attack_sent * 100) if attack_sent > 0 else 0
+        actual_rate = (nft_drop / attack_sent * 100) if attack_sent > 0 else 0
 
-            print(f"""
+        print(f"""
 1. Three-Phase Traffic Pattern (Scenario 4.3.1):
    Phase 1 - Baseline: {baseline_sent} packets from whitelist IP (normal rate)
    Phase 2 - Legitimate Spike: {legit_spike_sent} packets from whitelist IP (high rate)
