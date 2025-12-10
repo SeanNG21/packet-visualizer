@@ -127,7 +127,7 @@ class NodeStats:
                   verdict: str = None, error: bool = False):
         self.count += 1
 
-        # MEMORY LEAK FIX: Limit unique_skbs set size
+   
         if skb_addr and skb_addr != '':
             self.unique_skbs.add(skb_addr)
             if len(self.unique_skbs) > 5000:
@@ -135,29 +135,27 @@ class NodeStats:
                 skb_list = list(self.unique_skbs)
                 self.unique_skbs = set(skb_list[-3000:])
 
-        # MEMORY LEAK FIX: Use streaming stats instead of storing all values
         if latency_us > 0:
             self.latency_count += 1
             self.latency_sum += latency_us
             self.latency_min = min(self.latency_min, latency_us)
             self.latency_max = max(self.latency_max, latency_us)
-            self.latencies_us.append(latency_us)  # deque auto-limits to 1000
+            self.latencies_us.append(latency_us) 
 
-        # MEMORY LEAK FIX: Limit function_calls dict size
+ 
         if function:
             self.function_calls[function] += 1
             if len(self.function_calls) > 200:
-                # Keep only top 100 functions by count
+
                 sorted_funcs = sorted(self.function_calls.items(), key=lambda x: x[1], reverse=True)
                 self.function_calls = defaultdict(int, dict(sorted_funcs[:100]))
 
-        # Count verdict if provided (caller must filter by trace_type == "chain_exit")
+
         if verdict and verdict != 'UNKNOWN':
             self.verdict_breakdown[verdict] += 1
             if verdict == 'DROP':
                 self.drop_count += 1
 
-            # MEMORY LEAK FIX: Limit verdict_breakdown (should be small but still limit)
             if len(self.verdict_breakdown) > 50:
                 sorted_verdicts = sorted(self.verdict_breakdown.items(), key=lambda x: x[1], reverse=True)
                 self.verdict_breakdown = defaultdict(int, dict(sorted_verdicts[:20]))
@@ -466,8 +464,6 @@ class RealtimeStats:
             self.edges[edge_key] = EdgeStats(from_node=from_node, to_node=to_node)
         self.edges[edge_key].count += 1
 
-        # MEMORY LEAK FIX: Limit edges dictionary size
-        # Edges can grow to O(n²) with n nodes, limit to reasonable size
         if len(self.edges) > 500:
             # Keep only top 300 edges by count
             sorted_edges = sorted(self.edges.items(), key=lambda x: x[1].count, reverse=True)
@@ -519,7 +515,6 @@ class RealtimeStats:
                 self.packet_verdicts['ACCEPT'] += 1
 
     def _detect_direction(self, hook_name: str, layer_name: str, function: str, hook: int) -> str:
-        """Detect packet direction (Inbound or Outbound) using unified pipeline mapping"""
         # First try to use function-based detection with unified mapping
         if function and function in FUNCTION_TO_LAYER:
             base_layer = FUNCTION_TO_LAYER[function]
@@ -824,7 +819,6 @@ class RealtimeStats:
         return drop_total
 
     def get_summary(self) -> Dict:
-        """Get current statistics summary - optimized for frontend graph"""
         with self._lock:
 
             for skb_addr, state in self.skb_state.items():
@@ -1007,7 +1001,6 @@ def resolve_function_name(bpf_obj, func_ip: int) -> str:
 
 
 class RealtimeTracer:
-    """Main realtime tracer with eBPF and Flask-SocketIO"""
 
     def __init__(self, socketio: SocketIO, bpf_code_path: str = None, trace_filter: dict = None):
         self.socketio = socketio
@@ -1296,10 +1289,6 @@ class RealtimeTracer:
             current_stats = self.stats.get_summary()
             self.bucket_manager.enable(current_stats)
             print("[✓] Metrics bucket manager enabled (10-minute buckets)")
-
-        # CRITICAL FIX: Increase buffer size to prevent sample loss
-        # Default: 8 pages = 32KB (too small for high traffic)
-        # New: 512 pages = 2MB (can handle burst traffic)
         self.bpf["events"].open_perf_buffer(
             self.handle_event,
             page_cnt=512  # 512 * 4KB = 2MB buffer
@@ -1319,7 +1308,6 @@ class RealtimeTracer:
         """Poll eBPF perf buffer - poll frequently to avoid buffer overflow"""
         while self.running:
             try:
-                # CRITICAL FIX: Poll every 10ms instead of 100ms
                 # Faster polling = less chance of buffer overflow
                 self.bpf.perf_buffer_poll(timeout=10)
             except Exception as e:
@@ -1358,16 +1346,13 @@ class RealtimeTracer:
         import gc
 
         self.running = False
-
-        # Wait for threads to finish current iteration (max 2 seconds)
-        # This prevents race condition with socket disconnection
         print("[*] Stopping tracer threads...")
-        time.sleep(0.5)  # Give threads time to see running=False and exit cleanly
+        time.sleep(0.5)  
 
-        # MEMORY LEAK FIX: Aggressive cleanup
+
         print("[*] Cleaning up memory...")
 
-        # Flush last metrics bucket before cleanup (IMPORTANT: must happen before stats.reset())
+
         if self.bucket_manager and self.flask_app:
             try:
                 current_stats = self.stats.get_summary()
@@ -1376,31 +1361,28 @@ class RealtimeTracer:
             except Exception as e:
                 print(f"[!] Final bucket flush error: {e}")
 
-        # Clear all stats before BPF cleanup
+
         self.func_name_cache.clear()
         self.stats.reset()
 
-        # Cleanup alert engine
+
         if hasattr(self, 'alert_engine') and self.alert_engine:
             try:
-                # Clear alert history
+
                 if hasattr(self.alert_engine, 'recent_alerts'):
                     self.alert_engine.recent_alerts.clear()
                 self.alert_engine = None
             except:
                 pass
 
-        # Cleanup bucket manager
         if hasattr(self, 'bucket_manager') and self.bucket_manager:
             try:
                 self.bucket_manager = None
             except:
                 pass
 
-        # Cleanup BPF resources
         if self.bpf:
             try:
-                # Clear BPF maps before cleanup
                 for map_name in ['skb_info_map', 'depth_map', 'hook_map', 'hook_skb_map']:
                     try:
                         bpf_map = self.bpf.get_table(map_name)
@@ -1413,7 +1395,6 @@ class RealtimeTracer:
             except Exception as e:
                 print(f"[!] BPF cleanup error: {e}")
 
-        # Force garbage collection to release memory
         gc.collect()
 
         print("[✓] Realtime tracer stopped and memory cleaned")
@@ -1424,7 +1405,6 @@ class RealtimeTracer:
     
     def reset_stats(self):
         """Reset statistics"""
-        # MEMORY LEAK FIX: Clear function name cache
         self.func_name_cache.clear()
         self.stats.reset()
 
@@ -1440,10 +1420,10 @@ socketio = SocketIO(
     app, 
     cors_allowed_origins="*", 
     async_mode='threading',
-    logger=False,              # Fix: Disable logger to prevent conflicts
-    engineio_logger=False,     # Fix: Disable engineio logger
-    ping_timeout=60,           # Fix: Longer timeout
-    ping_interval=25           # Fix: Proper ping interval
+    logger=False,              
+    engineio_logger=False,    
+    ping_timeout=60,           
+    ping_interval=25          
 )
 
 # Global tracer instance
@@ -1477,61 +1457,59 @@ def index():
         }
     })
 
-# ============================================
-# OLD API ROUTES (Backward compatibility)
-# ============================================
 
-@app.route('/api/start', methods=['POST'])
-def start_trace():
-    """Start tracing"""
-    global tracer
-    
-    if tracer and tracer.running:
-        return jsonify({'error': 'Tracer already running'}), 400
-    
-    tracer = RealtimeTracer(socketio)
-    
-    if tracer.start():
-        return jsonify({'status': 'started'})
-    else:
-        return jsonify({'error': 'Failed to start tracer'}), 500
 
-@app.route('/api/stop', methods=['POST'])
-def stop_trace():
-    """Stop tracing"""
-    global tracer
+# @app.route('/api/start', methods=['POST'])
+# def start_trace():
+#     """Start tracing"""
+#     global tracer
     
-    if not tracer or not tracer.running:
-        return jsonify({'error': 'Tracer not running'}), 400
+#     if tracer and tracer.running:
+#         return jsonify({'error': 'Tracer already running'}), 400
     
-    tracer.stop()
-    return jsonify({'status': 'stopped'})
+#     tracer = RealtimeTracer(socketio)
+    
+#     if tracer.start():
+#         return jsonify({'status': 'started'})
+#     else:
+#         return jsonify({'error': 'Failed to start tracer'}), 500
 
-@app.route('/api/stats', methods=['GET'])
-def get_stats():
-    """Get current statistics"""
-    global tracer
+# @app.route('/api/stop', methods=['POST'])
+# def stop_trace():
+#     """Stop tracing"""
+#     global tracer
     
-    if not tracer:
-        return jsonify({
-            'total_packets': 0,
-            'uptime_seconds': 0,
-            'packets_per_second': 0,
-            'hooks': {}
-        })
+#     if not tracer or not tracer.running:
+#         return jsonify({'error': 'Tracer not running'}), 400
     
-    return jsonify(tracer.get_stats())
+#     tracer.stop()
+#     return jsonify({'status': 'stopped'})
 
-@app.route('/api/reset', methods=['POST'])
-def reset_stats():
-    """Reset statistics"""
-    global tracer
+# @app.route('/api/stats', methods=['GET'])
+# def get_stats():
+#     """Get current statistics"""
+#     global tracer
     
-    if not tracer:
-        return jsonify({'error': 'Tracer not initialized'}), 400
+#     if not tracer:
+#         return jsonify({
+#             'total_packets': 0,
+#             'uptime_seconds': 0,
+#             'packets_per_second': 0,
+#             'hooks': {}
+#         })
     
-    tracer.reset_stats()
-    return jsonify({'status': 'reset'})
+#     return jsonify(tracer.get_stats())
+
+# @app.route('/api/reset', methods=['POST'])
+# def reset_stats():
+#     """Reset statistics"""
+#     global tracer
+    
+#     if not tracer:
+#         return jsonify({'error': 'Tracer not initialized'}), 400
+    
+#     tracer.reset_stats()
+#     return jsonify({'status': 'reset'})
 
 # ============================================
 # NEW API ROUTES (For new frontend)
@@ -1614,9 +1592,6 @@ def reset_realtime_stats():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-# ============================================
-# WEBSOCKET EVENTS
-# ============================================
 
 @socketio.on('connect')
 def handle_connect():
@@ -1636,9 +1611,6 @@ def handle_stats_request():
     if tracer:
         emit('stats_update', tracer.get_stats())
 
-# ============================================
-# REALTIME EXTENSION CLASS (For integration)
-# ============================================
 
 class SessionStatsTracker:
     """Track realtime stats for a specific trace session"""
@@ -1657,17 +1629,15 @@ class SessionStatsTracker:
         self.total_events = 0
         self.filtered_events = 0  # Count of events filtered out
 
-        # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic across all modes)
-        self.packet_verdicts = defaultdict(int)  # verdict_name -> count (packet-level)
-        self.seen_verdicts = set()  # (skb_addr, verdict_name) - deduplicate verdicts per packet
-        self.seen_packets = set()  # unique skb_addr
-        self.skb_state = {}  # skb_addr -> {'saw_nf_hook_slow': bool, 'has_rule_eval': bool (EVENT_TYPE_NFT_RULE+nft_immediate_eval), 'accept_counted': bool}
+     
+        self.packet_verdicts = defaultdict(int) 
+        self.seen_verdicts = set()  
+        self.seen_packets = set()  
+        self.skb_state = {}  
+      
+        self.seen_layer_verdicts = set() 
+        self.seen_node_verdicts = set()   
 
-        # Dedupe verdict cho layer / node (per packet)
-        self.seen_layer_verdicts = set()  # (skb_addr, hook_name, layer_name, verdict)
-        self.seen_node_verdicts = set()   # (skb_addr, node_name, verdict)
-
-        # Hook-based stats: hook_name -> HookStats
         self.hooks = defaultdict(lambda: {
             'packets_total': 0,
             'packets_in': 0,
@@ -1686,7 +1656,6 @@ class SessionStatsTracker:
             })
         })
 
-        # ENHANCED: Node-based statistics for full mode (enhanced pipeline visualization)
         self.nodes: Dict[str, NodeStats] = {}  # node_name -> NodeStats
         self.skb_tracking: Dict[str, Dict] = {}  # skb_addr -> {'first_ts': float, 'last_node': str}
         self.skb_paths: Dict[str, List[str]] = {}  # skb_addr -> [node1, node2, ...]
@@ -1696,7 +1665,6 @@ class SessionStatsTracker:
             'Outbound': defaultdict(int)
         }
 
-        # ENHANCED: Pipeline completion tracking with node definitions
         self.pipeline_order = ['Inbound', 'Outbound', 'Local Delivery', 'Forward']
         self.pipelines: Dict[str, PipelineStats] = {
             'Inbound': PipelineStats(active_nodes={
@@ -1715,26 +1683,15 @@ class SessionStatsTracker:
             })
         }
 
-        # Multifunction-specific stats
         self.stats_by_layer = defaultdict(int)
         self.stats_by_hook = defaultdict(int)
         self.stats_by_verdict = defaultdict(int)
 
-        # Recent events (keep last 50)
         self.recent_events = deque(maxlen=50)
 
-        # Lock for thread safety
         self.lock = threading.Lock()
 
     def _matches_filter(self, event: Dict) -> bool:
-        """Check if event matches the trace filter
-
-        Args:
-            event: Event dictionary with keys like src_ip, dst_ip, src_port, dst_port, comm
-
-        Returns:
-            True if event matches filter (or no filter enabled), False otherwise
-        """
         if not self.filter_enabled:
             return True
 
@@ -1833,8 +1790,7 @@ class SessionStatsTracker:
                 'accept_counted': False,
             }
 
-        # Case 1: Rule-level NFT verdicts (EVENT_TYPE_NFT_RULE)
-        # Đếm mọi verdict từ rule-level NFT, không phụ thuộc func_name
+
         if event_type == EVENT_TYPE_NFT_RULE:
             key = (skb_addr, verdict_name)
             if key not in self.seen_verdicts:
@@ -1843,8 +1799,6 @@ class SessionStatsTracker:
                 self.skb_state[skb_addr]['has_rule_eval'] = True
             return
 
-        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, CT_VERDICT, etc.)
-        # Đếm BOTH accept AND drop verdicts
         if event_type in [EVENT_TYPE_TC_VERDICT,
                           EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
                           EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
@@ -1853,8 +1807,6 @@ class SessionStatsTracker:
                 self.seen_verdicts.add(key)
                 self.packet_verdicts[verdict_name] += 1
             return
-
-        # Case 3: các event khác -> chỉ đếm ACCEPT
         if verdict_name == 'ACCEPT':
             key = (skb_addr, 'ACCEPT')
             if key not in self.seen_verdicts:
@@ -1862,24 +1814,14 @@ class SessionStatsTracker:
                 self.packet_verdicts['ACCEPT'] += 1
 
     def _track_pipeline_membership(self, skb_addr: str, node_name: str):
-        """
-        Track which pipelines this SKB has entered.
 
-        Rules:
-        - started: Count of unique SKBs that entered ANY node of this pipeline
-        - in_flight: Real-time count from nodes (calculated from node.in_flight_packets)
-        - completed: started - in_flight (packets that left the pipeline)
-        """
-        # Check which pipelines this node belongs to
         for pipeline_name, pipeline_stats in self.pipelines.items():
             if node_name in pipeline_stats.active_nodes:
-                # Add this SKB to the pipeline's unique set
+
                 pipeline_stats.unique_skbs.add(skb_addr)
 
-                # MEMORY LEAK FIX: Limit unique_skbs set size to prevent unbounded growth
-                # This is CRITICAL - without this, the set grows infinitely with high traffic
                 if len(pipeline_stats.unique_skbs) > 10000:
-                    # Convert to list, remove oldest 2000, convert back to set
+
                     skb_list = list(pipeline_stats.unique_skbs)
                     pipeline_stats.unique_skbs = set(skb_list[2000:])
 
@@ -1888,24 +1830,20 @@ class SessionStatsTracker:
         with self.lock:
             self.total_events += 1
 
-            # Apply 5-tuple filtering if enabled
+
             if self.filter_enabled and not self._matches_filter(event):
                 self.filtered_events += 1
-                return  # Skip this event
+                return  
 
-            # Debug: Log first few events
             if self.total_events <= 5:
                 print(f"[SessionStats {self.session_id}] Event #{self.total_events}: hook={event.get('hook')}, func={event.get('func_name', 'N/A')}, type={event.get('event_type', 'normal')}")
 
-            # Check if multifunction mode + tách numeric event_type
             raw_event_type = event.get('event_type')
 
             is_multifunction = (raw_event_type == 'multifunction')
 
-            # event_type có thể là string ("multifunction") hoặc số (0,1,2,3...)
             event_type_num = raw_event_type if isinstance(raw_event_type, int) else None
 
-            # Extract event info
             hook_num = event.get('hook', 255)
             hook_name = HOOK_MAP.get(hook_num, 'UNKNOWN')
             func_name = event.get('func_name', '')
@@ -1914,18 +1852,15 @@ class SessionStatsTracker:
             protocol = event.get('protocol', 0)
             src_ip = event.get('src_ip', '0.0.0.0')
             dst_ip = event.get('dst_ip', '0.0.0.0')
-            trace_type = event.get('trace_type', None)  # NEW: Get trace_type (chain_exit, rule_eval, hook_exit)
-            skb_addr = event.get('skb_addr', '')  # NEW: Get skb_addr for tracking
+            trace_type = event.get('trace_type', None) 
+            skb_addr = event.get('skb_addr', '')  
 
-            # Determine layer
             if is_multifunction and 'layer' in event:
-                layer_name_raw = event['layer']  # Layer from BPF metadata
-                # Map BPF layer names to frontend layer names
+                layer_name_raw = event['layer'] 
                 layer_name = self._map_multifunction_layer(layer_name_raw, hook_name)
             else:
                 layer_name = self._determine_layer(func_name, hook_name)
 
-            # Multifunction-specific stats
             if is_multifunction:
                 if layer_name and layer_name != 'Unknown':
                     self.stats_by_layer[layer_name] += 1
@@ -1933,25 +1868,20 @@ class SessionStatsTracker:
                 if hook_num != 255:
                     self.stats_by_hook[hook_name] += 1
 
-                # Track verdict - ONLY from nft_immediate_eval
                 if verdict != 255 and func_name == 'nft_immediate_eval':
                     self.stats_by_verdict[verdict_name] += 1
-            
-            # Update hook stats
+
             hook_stats = self.hooks[hook_name]
             hook_stats['packets_total'] += 1
-            
-            # Update layer stats
+
             layer_stats = hook_stats['layers'][layer_name]
             layer_stats['packets_in'] += 1
 
-            # DEBUG: Log verdict info for first few events
             if self.total_events <= 10 and verdict != 255:
                 print(f"[SessionStats {self.session_id}] Verdict event #{self.total_events}: "
                       f"func={func_name}, verdict={verdict_name} ({verdict}), hook={hook_name}, trace_type={trace_type}, skb={skb_addr}")
 
-            # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic)
-            # Track unique packets
+
             if skb_addr:
                 self.seen_packets.add(skb_addr)
 
@@ -1967,16 +1897,12 @@ class SessionStatsTracker:
                 if func_name and 'nf_hook_slow' in func_name:
                     self.skb_state[skb_addr]['saw_nf_hook_slow'] = True
 
-                # Memory cleanup for skb_state
                 if len(self.skb_state) > 10000:
                     oldest_keys = list(self.skb_state.keys())[:2000]
                     for key in oldest_keys:
                         del self.skb_state[key]
 
-            # Count verdict based on *logical* event_type (packet-level, dedup) via helper
             if verdict != 255 and verdict_name != 'UNKNOWN' and skb_addr:
-                # --- 1) Packet-level verdicts (total_verdicts) ---
-                # Vẫn dùng trace_type để tương thích log cũ
                 is_rule_eval_packet = (trace_type == 'rule_eval')
                 logical_event_type = (
                     EVENT_TYPE_NFT_RULE if is_rule_eval_packet else EVENT_TYPE_FUNCTION_CALL
@@ -1990,45 +1916,34 @@ class SessionStatsTracker:
                     trace_type=trace_type,
                 )
 
-                # --- 2) Layer-level breakdown: dùng trace_type + dedupe theo packet ---
                 is_rule_eval_layer = (trace_type == 'rule_eval')
 
                 if is_rule_eval_layer:
-                    # Mỗi (skb, hook, layer, verdict) chỉ tính 1 lần
                     layer_key = (skb_addr, hook_name, layer_name, verdict_name)
                     if layer_key not in self.seen_layer_verdicts:
                         self.seen_layer_verdicts.add(layer_key)
                         layer_stats['verdict_breakdown'][verdict_name] += 1
                 elif verdict_name == 'ACCEPT':
-                    # Giữ behavior cũ: ACCEPT vẫn cộng dù không phải rule_eval
                     layer_stats['verdict_breakdown'][verdict_name] += 1
 
-                # Memory cleanup cho seen_verdicts (giữ nguyên phần dưới)
                 if len(self.seen_verdicts) > 10000:
                     old_entries = list(self.seen_verdicts)[:2000]
                     for entry in old_entries:
                         self.seen_verdicts.discard(entry)
 
-            # Nếu đây là NF_VERDICT (hook_exit) thì chỉ dùng để đếm packet-level verdict,
-            # KHÔNG đưa vào graph / nodes / pipelines để tránh double-count
             if isinstance(raw_event_type, int) and raw_event_type == EVENT_TYPE_NF_VERDICT:
                 return
 
-            # Track function
             if func_name:
                 layer_stats['function_calls'][func_name] += 1
                 
-                # Update top function
                 if layer_stats['function_calls'][func_name] > layer_stats['top_function_calls']:
                     layer_stats['top_function'] = func_name
                     layer_stats['top_function_calls'] = layer_stats['function_calls'][func_name]
             
-            # Calculate drop rate
             total_in = layer_stats['packets_in']
             drops = layer_stats['verdict_breakdown'].get('DROP', 0)
             layer_stats['drop_rate'] = (drops / total_in * 100) if total_in > 0 else 0.0
-
-            # Add to recent events (skip for multifunction - only aggregated stats)
             if not is_multifunction:
                 self.recent_events.append({
                     'type': 'nft' if func_name == 'nft_do_chain' else 'trace',
@@ -2041,21 +1956,15 @@ class SessionStatsTracker:
                     'timestamp': time.time()
                 })
 
-            # ENHANCED: Track pipeline nodes for full mode (for enhanced visualization)
             if self.mode == 'full':
-                # Map to pipeline layer
                 pipeline_layer = self._map_to_pipeline_layer(layer_name, func_name, hook_num)
 
-                # Detect direction
                 direction = self._detect_direction(hook_name, layer_name, func_name, hook_num)
 
-                # Update direction stats
                 self.stats_by_direction_layer[direction][pipeline_layer] += 1
 
-                # Get or create node
                 node = self.get_node(pipeline_layer)
 
-                # Track SKB and calculate latency
                 skb_addr = event.get('skb_addr', '')
                 timestamp = event.get('timestamp', time.time())
                 latency_us = 0.0
@@ -2071,16 +1980,12 @@ class SessionStatsTracker:
                         latency_us = (timestamp - first_ts) * 1_000_000  # microseconds
                         self.skb_tracking[skb_addr]['last_node'] = pipeline_layer
 
-                    # MEMORY LEAK FIX: More aggressive cleanup to prevent memory bloat
-                    # Reduced threshold from 10000 to 5000 for earlier cleanup
+
                     if len(self.skb_tracking) > 5000:
-                        # Remove oldest 1000 entries
                         oldest_keys = list(self.skb_tracking.keys())[:1000]
                         for key in oldest_keys:
                             del self.skb_tracking[key]
 
-                # Add event to node
-                # Dựa trên trace_type == 'rule_eval' nhưng dedupe theo (skb, node, verdict)
                 verdict_to_count = None
                 if verdict_name != 'UNKNOWN' and skb_addr and trace_type == 'rule_eval':
                     node_key = (skb_addr, pipeline_layer, verdict_name)
@@ -2095,46 +2000,34 @@ class SessionStatsTracker:
                     verdict=verdict_to_count,
                     error=(event.get('error_code', 0) > 0)
                 )
-
-                # Track edges (transitions between nodes) and in-flight packets
                 if skb_addr:
                     if skb_addr not in self.skb_paths:
                         self.skb_paths[skb_addr] = []
 
-                    # If there's a previous node, create an edge and update in-flight tracking
                     if self.skb_paths[skb_addr]:
                         prev_node = self.skb_paths[skb_addr][-1]
-                        if prev_node != pipeline_layer:  # Avoid self-loops
+                        if prev_node != pipeline_layer: 
                             self.add_edge(prev_node, pipeline_layer)
-                            # Remove from previous node's in-flight set
                             prev_node_stats = self.get_node(prev_node)
                             prev_node_stats.in_flight_packets.discard(skb_addr)
 
-                    # Add packet to current node's in-flight set
                     node.in_flight_packets.add(skb_addr)
 
-                    # Add current node to path
                     self.skb_paths[skb_addr].append(pipeline_layer)
 
-                    # ENHANCED: Track pipeline membership (which pipelines this SKB has entered)
                     self._track_pipeline_membership(skb_addr, pipeline_layer)
 
-                    # MEMORY LEAK FIX: More aggressive cleanup to prevent memory bloat
-                    # Reduced threshold from 10000 to 5000 for earlier cleanup
                     if len(self.skb_paths) > 5000:
                         oldest_keys = list(self.skb_paths.keys())[:1000]
                         for key in oldest_keys:
-                            # Cleanup in-flight packets for stale SKBs
                             for node_stats in self.nodes.values():
                                 node_stats.in_flight_packets.discard(key)
                             del self.skb_paths[key]
 
-            # Update total packets (count unique packets, not events)
             self.total_packets = max(self.total_packets, sum(h['packets_total'] for h in self.hooks.values()) // max(len(self.hooks), 1))
     
     def _detect_direction(self, hook_name: str, layer_name: str, function: str, hook: int) -> str:
-        """Detect packet direction (Inbound or Outbound) using unified pipeline mapping"""
-        # First try to use function-based detection with unified mapping
+
         if function and function in FUNCTION_TO_LAYER:
             base_layer = FUNCTION_TO_LAYER[function]
             refined_layer = refine_layer_by_hook(function, base_layer, hook)
@@ -2155,8 +2048,6 @@ class SessionStatsTracker:
         return 'Inbound'  # Default
 
     def _map_to_pipeline_layer(self, layer_name: str, function: str, hook: int) -> str:
-        """Map function to pipeline layer name using FUNCTION_TO_LAYER"""
-        # First priority: Use FUNCTION_TO_LAYER mapping
         if function and function in FUNCTION_TO_LAYER:
             base_layer = FUNCTION_TO_LAYER[function]
             # Refine by hook if needed
@@ -2210,14 +2101,11 @@ class SessionStatsTracker:
 
         frontend_layer = layer_mapping.get(bpf_layer, bpf_layer)
 
-        # Verify layer is valid for this hook
         valid_layers = HOOK_LAYER_MAP.get(hook_name, [])
         if frontend_layer in valid_layers:
             return frontend_layer
 
-        # If not valid, try to find best match
         if valid_layers:
-            # Prefer Firewall for hooks that support it
             if 'Firewall' in valid_layers and bpf_layer in ['Netfilter', 'NFT']:
                 return 'Firewall'
             # Otherwise return first valid layer
@@ -2226,7 +2114,6 @@ class SessionStatsTracker:
         return frontend_layer
 
     def _determine_layer(self, func_name: str, hook_name: str) -> str:
-        """Determine which layer a function belongs to"""
         if not func_name:
             return "Unknown"
 
@@ -2244,11 +2131,6 @@ class SessionStatsTracker:
         return valid_layers[0] if valid_layers else "Unknown"
 
     def _compute_drop_from_nodes(self) -> int:
-        """Compute total DROP count from Netfilter node statistics
-
-        This ensures DROP verdict counts are synchronized with node-level drop_count
-        displayed in the Enhanced Packet Pipeline Flow panel.
-        """
         drop_total = 0
         for node_name, node_stats in self.nodes.items():
             if node_name.startswith("Netfilter"):
@@ -2258,7 +2140,6 @@ class SessionStatsTracker:
     def get_stats(self) -> Dict:
         """Get current statistics"""
         with self.lock:
-            # PACKET-LEVEL VERDICT COUNTING: Handle nf_hook_slow without rule_eval → ACCEPT
             for skb_addr, state in self.skb_state.items():
                 if state.get('saw_nf_hook_slow') and not state.get('has_rule_eval') and not state.get('accept_counted'):
                     verdict_key = (skb_addr, 'ACCEPT')
@@ -2270,7 +2151,6 @@ class SessionStatsTracker:
             uptime = time.time() - self.start_time
             pps = self.total_events / uptime if uptime > 0 else 0
 
-            # Convert defaultdicts to regular dicts for JSON
             hooks_dict = {}
             for hook_name, hook_data in self.hooks.items():
                 layers_dict = {}
@@ -2292,52 +2172,42 @@ class SessionStatsTracker:
                     'layers': layers_dict
                 }
 
-            # Compute total_verdicts with DROP override from NodeStats
-            # ACCEPT: Keep packet-level count (as-is)
-            # DROP: Override with node-level drop_count to synchronize with Pipeline Flow panel
             total_verdicts = dict(self.packet_verdicts)
             total_verdicts['DROP'] = self._compute_drop_from_nodes()
 
             stats = {
                 'session_id': self.session_id,
                 'mode': self.mode,
-                'total_packets': len(self.seen_packets),  # CHANGED: Use packet-level count
-                'total_events': self.total_events,
-                'filtered_events': self.filtered_events,  # Number of events filtered out
+                'total_packets': len(self.seen_packets),  
+                'filtered_events': self.filtered_events,  
                 'uptime_seconds': uptime,
                 'packets_per_second': pps,
                 'hooks': hooks_dict,
-                'total_verdicts': total_verdicts,  # CHANGED: Use node-level DROP count, packet-level ACCEPT
-                'trace_filter': self.trace_filter if self.filter_enabled else None,  # Active filter
+                'total_verdicts': total_verdicts,  
+                'trace_filter': self.trace_filter if self.filter_enabled else None, 
                 'filter_enabled': self.filter_enabled
             }
 
-            # Add multifunction-specific stats (aggregated only, no individual events)
+
             if self.mode == 'multifunction':
                 stats['stats_by_layer'] = dict(self.stats_by_layer)
                 stats['stats_by_hook'] = dict(self.stats_by_hook)
                 stats['stats_by_verdict'] = dict(self.stats_by_verdict)
             else:
-                # Only include recent_events for non-multifunction modes
                 stats['recent_events'] = list(self.recent_events)
 
-            # ENHANCED: Add nodes data for full mode (for enhanced pipeline visualization)
+
             if self.mode == 'full':
                 current_ts = time.time()
-
-                # Serialize nodes with packet rate calculation
                 nodes_data = {}
                 for node_name, node_stats in self.nodes.items():
                     nodes_data[node_name] = node_stats.to_dict(current_ts)
                 stats['nodes'] = nodes_data
 
-                # Serialize edges
                 edges_data = []
                 for edge_stats in self.edges.values():
                     edges_data.append(edge_stats.to_dict())
                 stats['edges'] = edges_data
-
-                # Pipeline statistics (ORDERED for consistent display)
                 pipelines_data = []
                 for pipeline_name in self.pipeline_order:
                     if pipeline_name in self.pipelines:
@@ -2347,7 +2217,6 @@ class SessionStatsTracker:
                         pipelines_data.append(pipeline_dict)
                 stats['pipelines'] = pipelines_data
 
-                # Top Latency Contributors (for latency hotspot panel)
                 latency_ranking = []
                 total_latency = 0
                 for node_name, node_stats in self.nodes.items():
@@ -2361,7 +2230,6 @@ class SessionStatsTracker:
                         })
                         total_latency += avg_latency
 
-                # Sort by latency descending and calculate percentage
                 latency_ranking.sort(key=lambda x: x['avg_latency_us'], reverse=True)
                 for item in latency_ranking[:10]:  # Top 10
                     if total_latency > 0:
@@ -2373,36 +2241,27 @@ class SessionStatsTracker:
             return stats
 
 class RealtimeExtension:
-    """Wrapper class for integrating realtime tracer into main app"""
     
     def __init__(self, app: Flask, socketio: SocketIO):
         self.app = app
         self.socketio = socketio
         self.tracer: Optional[RealtimeTracer] = None
         
-        # Session-specific tracking
-        self.session_trackers = {}  # session_id -> SessionStatsTracker (for all modes)
+        self.session_trackers = {}  
         self.session_lock = threading.Lock()
         self._session_stats_thread = None
         self._session_stats_running = False
         
-        # Setup WebSocket handlers
         self._setup_session_handlers()
         
         print("[*] RealtimeExtension initialized")
     
     def enable(self, trace_filter: dict = None) -> bool:
-        """Enable realtime tracing with optional filter
-
-        Args:
-            trace_filter: Optional 6-tuple filter dict (src_ip, dst_ip, src_port, dst_port, protocol, comm)
-        """
         if self.tracer and self.tracer.running:
             return True
 
         self.tracer = RealtimeTracer(self.socketio, trace_filter=trace_filter)
 
-        # Pass flask app to enable metrics bucket manager
         if self.tracer.start(flask_app=self.app):
             self.socketio.emit('status', {'enabled': True})
             return True
@@ -2419,16 +2278,13 @@ class RealtimeExtension:
         return True
     
     def is_enabled(self) -> bool:
-        """Check if realtime tracing is enabled"""
         return self.tracer is not None and self.tracer.running
     
     def has_session(self, session_id: str) -> bool:
-        """Check if a session is being tracked"""
         with self.session_lock:
             return session_id in self.session_trackers
     
     def get_stats(self) -> Dict:
-        """Get current statistics"""
         if not self.tracer:
             return {
                 'enabled': False,
@@ -2447,10 +2303,8 @@ class RealtimeExtension:
         if self.tracer:
             self.tracer.reset_stats()
 
-    # ============= SESSION-SPECIFIC TRACKING =============
     
     def _setup_session_handlers(self):
-        """Setup WebSocket handlers for session tracking"""
         @self.socketio.on('join_session')
         def handle_join_session(data):
             session_id = data.get('session_id')
@@ -2469,15 +2323,6 @@ class RealtimeExtension:
                 print(f"[WebSocket] Client left session room: session_{session_id}")
     
     def start_session_tracking(self, session_id: str, mode: str, trace_filter: dict = None):
-        """Start tracking for a specific session using SessionStatsTracker
-
-        All modes (including 'full') use their own SessionStatsTracker backend.
-
-        Args:
-            session_id: Unique session identifier
-            mode: Trace mode (nft, full, etc.)
-            trace_filter: Optional 5-tuple filter dict with keys: src_ip, dst_ip, src_port, dst_port, comm
-        """
         print(f"[DEBUG] start_session_tracking called: session_id={session_id}, mode={mode}, filter={trace_filter}")
         with self.session_lock:
             if session_id not in self.session_trackers:
@@ -2486,7 +2331,6 @@ class RealtimeExtension:
                 print(f"[Session] Started tracking for session: {session_id} (mode: {mode}, filter: {trace_filter})")
                 print(f"[DEBUG] Active session trackers: {list(self.session_trackers.keys())}")
 
-                # Start stats emission thread if not running
                 if not self._session_stats_running:
                     self._session_stats_running = True
                     self._session_stats_thread = threading.Thread(
@@ -2524,26 +2368,21 @@ class RealtimeExtension:
                         self._session_not_found_logged = set(list(self._session_not_found_logged)[-50:])
     
     def _emit_session_stats_loop(self):
-        """Background thread to emit session stats every 1 second for optimal readability
-
-        All sessions use their own SessionStatsTracker backend.
-        """
         print(f"[DEBUG] _emit_session_stats_loop started (1s interval)")
         iteration = 0
         while self._session_stats_running:
-            time.sleep(1.0)  # 1s for optimal readability
+            time.sleep(1.0) 
             iteration += 1
 
             with self.session_lock:
-                if iteration <= 3:  # Debug first 3 iterations (3 seconds worth at 1s)
+                if iteration <= 3: 
                     print(f"[DEBUG] Emit iteration #{iteration}, active_sessions: {list(self.session_trackers.keys())}")
 
-                # Emit session-specific stats to all sessions
                 for session_id, tracker in list(self.session_trackers.items()):
                     try:
                         stats = tracker.get_stats()
 
-                        if iteration <= 3:  # Debug first 3 iterations (3s at 1s)
+                        if iteration <= 3: 
                             print(f"[DEBUG] Emitting session stats for {session_id}: total_events={stats['total_events']}, total_packets={stats['total_packets']}")
 
                         # Emit to session-specific room
@@ -2563,7 +2402,6 @@ def add_realtime_routes(app: Flask, realtime: RealtimeExtension):
     @app.route('/api/realtime/enable', methods=['POST'])
     def enable_realtime_compat():
         try:
-            # Get trace_filter from request body (optional)
             data = request.json or {}
             trace_filter = data.get('trace_filter', {})
 
@@ -2604,9 +2442,6 @@ def add_realtime_routes(app: Flask, realtime: RealtimeExtension):
         except Exception as e:
             return jsonify({'error': str(e)}), 500
 
-    # ============================================
-    # MONITORING & ALERTS API
-    # ============================================
 
     @app.route('/api/monitoring/alerts', methods=['GET'])
     def get_alerts():
@@ -2677,9 +2512,6 @@ def add_realtime_routes(app: Flask, realtime: RealtimeExtension):
     print("[✓] Realtime API routes registered: /api/realtime/{enable,disable,stats,reset}")
     print("[✓] Monitoring API routes registered: /api/monitoring/alerts/*")
 
-# ============================================
-# MAIN
-# ============================================
 
 def main():
     import argparse
@@ -2700,34 +2532,6 @@ def main():
         print("[!] This script requires root privileges")
         sys.exit(1)
     
-    print(f"""
-╔══════════════════════════════════════════════╗
-║   Realtime Packet Tracer Backend v2.0        ║
-║          FINAL VERSION - All Fixed           ║
-╚══════════════════════════════════════════════╝
-
-[*] Starting Flask-SocketIO server...
-[*] Host: {args.host}
-[*] Port: {args.port}
-[*] WebSocket: ws://{args.host}:{args.port}/
-
-[*] API Endpoints:
-    OLD ROUTES (backward compatible):
-    - POST /api/start
-    - POST /api/stop
-    - GET  /api/stats
-    - POST /api/reset
-    
-    NEW ROUTES (realtime frontend):
-    - POST /api/realtime/enable
-    - POST /api/realtime/disable
-    - GET  /api/realtime/stats
-    - POST /api/realtime/reset
-
-[*] Open browser at http://{args.host}:{args.port}/
-[*] Press Ctrl+C to stop
-""")
-    
     if args.auto_start:
         print("[*] Auto-starting tracer...")
         global tracer
@@ -2738,7 +2542,6 @@ def main():
             print("[✗] Failed to auto-start tracer")
     
     try:
-        # FIX: Use allow_unsafe_werkzeug to prevent assertion errors
         socketio.run(
             app, 
             host=args.host, 

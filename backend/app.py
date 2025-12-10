@@ -54,7 +54,6 @@ from pipeline_model import (
 
 from unified_event import UnifiedEvent, create_event_from_bpf
 from session_engine import SessionEngine, create_session_engine
-from offline_replay import OfflineReplayEngine, replay_session_from_log
 
 try:
     from bcc import BPF
@@ -959,11 +958,6 @@ class TraceSession:
         return True
 
     def _add_completed_trace(self, trace):
-        """
-        MEMORY LEAK FIX: Safely append to completed_traces with size limit.
-        Removes oldest traces when limit is exceeded.
-        Should be called with self.lock held.
-        """
         self.completed_traces.append(trace)
         if len(self.completed_traces) > MAX_COMPLETED_TRACES:
             del self.completed_traces[:CLEANUP_BATCH_SIZE]
