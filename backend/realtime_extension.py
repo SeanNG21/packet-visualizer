@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""
-Realtime Packet Tracer Backend - FINAL VERSION
-Complete working version with all fixes applied
-Compatible with both old and new frontend
-"""
-
 import os
 import sys
 import time
@@ -28,10 +22,6 @@ from monitoring.alert_engine import AlertEngine
 
 # Metrics bucket manager for time-series
 from metrics_bucket_manager import MetricsBucketManager
-
-# ============================================
-# UNIFIED PIPELINE MODEL - Single Source of Truth
-# ============================================
 from pipeline_model import (
     # Constants
     HOOK_MAP, VERDICT_MAP, ERROR_MAP, PROTO_MAP,
@@ -59,11 +49,6 @@ from pipeline_model import (
     EXCLUDED_PORTS, should_filter_event
 )
 
-# ============================================
-# LEGACY CONSTANTS (for backward compatibility)
-# ============================================
-
-# HOOK_MAP imported from pipeline_model
 
 HOOK_ORDER = ["PRE_ROUTING", "LOCAL_IN", "FORWARD", "LOCAL_OUT", "POST_ROUTING"]
 
@@ -110,30 +95,9 @@ HOOK_LAYER_MAP = {
 
 LAYER_ORDER = ["Ingress", "L2", "IP", "Firewall", "Socket", "Egress"]
 
-# VERDICT_MAP imported from pipeline_model
-
-# ERROR_MAP imported from pipeline_model
-
-# Event type constants imported from pipeline_model
-
-# PROTO_MAP imported from pipeline_model
-
-# FUNCTION_TO_LAYER imported from pipeline_model
-
-# EVENT_TYPE_TO_LAYER imported from pipeline_model
-
-# refine_layer_by_hook imported from pipeline_model
-
-# detect_packet_direction imported from pipeline_model
-# Using unified version - no local duplicate needed
-
-# ============================================
-# DATA STRUCTURES
-# ============================================
 
 @dataclass
 class NodeStats:
-    """Statistics for a pipeline node (e.g., NIC, Netfilter PREROUTING, etc.)"""
     count: int = 0
     unique_skbs: set = field(default_factory=set)
 
@@ -161,11 +125,6 @@ class NodeStats:
 
     def add_event(self, skb_addr: str, latency_us: float = 0, function: str = None,
                   verdict: str = None, error: bool = False):
-        """Add an event to this node's statistics
-
-        Note: Verdict should only be passed if trace_type == "chain_exit"
-        to avoid double-counting. Caller is responsible for filtering.
-        """
         self.count += 1
 
         # MEMORY LEAK FIX: Limit unique_skbs set size
@@ -207,7 +166,6 @@ class NodeStats:
             self.error_count += 1
 
     def get_latency_percentiles(self) -> Dict[str, float]:
-        """Calculate latency percentiles using streaming stats"""
         if self.latency_count == 0:
             return {'p50': 0, 'p90': 0, 'p99': 0, 'avg': 0, 'min': 0, 'max': 0}
 
@@ -237,7 +195,6 @@ class NodeStats:
             }
 
     def get_top_functions(self, limit: int = 3) -> List[Dict]:
-        """Get top N functions with count and percentage"""
         if not self.function_calls:
             return []
 
@@ -254,7 +211,6 @@ class NodeStats:
         ]
 
     def calculate_packet_rate(self, current_ts: float) -> float:
-        """Calculate packets/sec based on count delta and time delta"""
         if self.previous_ts is None:
             # First calculation - initialize
             self.previous_count = self.count
@@ -275,7 +231,6 @@ class NodeStats:
         return round(rate, 1)
 
     def to_dict(self, current_ts: Optional[float] = None) -> Dict:
-        """Convert to dict for JSON serialization"""
         latency = self.get_latency_percentiles()
         verdict_dict = dict(self.verdict_breakdown) if self.verdict_breakdown else None
 
@@ -299,7 +254,6 @@ class NodeStats:
 
 @dataclass
 class EdgeStats:
-    """Statistics for traffic flow between two nodes"""
     from_node: str
     to_node: str
     count: int = 0
@@ -313,18 +267,10 @@ class EdgeStats:
 
 @dataclass
 class PipelineStats:
-    """Statistics for packet pipelines (Inbound, Outbound, Local Delivery, Forward)"""
     unique_skbs: set = field(default_factory=set)  # all SKBs that ever entered this pipeline
     active_nodes: set = field(default_factory=set)  # nodes that belong to this pipeline
 
     def to_dict(self, nodes_dict: Dict[str, 'NodeStats']) -> Dict:
-        """
-        Calculate statistics from node-level data.
-
-        - started: Total unique SKBs that entered this pipeline (ever)
-        - in_flight: SKBs currently on nodes of this pipeline (real-time)
-        - completed: SKBs that entered but left this pipeline (started - in_flight)
-        """
         started = len(self.unique_skbs)
         in_flight = self.calculate_in_flight_from_nodes(nodes_dict)
         completed = started - in_flight
@@ -346,7 +292,6 @@ class PipelineStats:
 
 @dataclass
 class PacketEvent:
-    """Single packet event from eBPF"""
     timestamp: float
     skb_addr: str
     cpu_id: int
@@ -378,7 +323,6 @@ class PacketEvent:
 
 @dataclass
 class LayerStats:
-    """Statistics for a single layer"""
     packets_in: int = 0
     packets_out: int = 0
     drops: int = 0
@@ -406,7 +350,6 @@ class LayerStats:
         return (self.drops / total) * 100
     
     def to_dict(self) -> Dict:
-        """Convert to dict - optimized for frontend graph"""
         top_func = None
         top_func_count = 0
         if self.function_calls:
@@ -444,7 +387,6 @@ class LayerStats:
 
 @dataclass
 class HookStats:
-    """Statistics for a single hook"""
     layers: Dict[str, LayerStats] = field(default_factory=dict)
     packets_total: int = 0
     
@@ -463,7 +405,6 @@ class HookStats:
         }
 
 class RealtimeStats:
-    """Aggregated realtime statistics"""
 
     def __init__(self, trace_filter: dict = None):
         self.hooks: Dict[str, HookStats] = {}
@@ -473,30 +414,24 @@ class RealtimeStats:
         self.start_time = time.time()
         self._lock = threading.Lock()
 
-        # Trace filter (5-tuple filtering)
+
         self.trace_filter = trace_filter or {}
         self.filter_enabled = any(v for v in self.trace_filter.values())
         self.filtered_events = 0  # Count of events filtered out
 
-        # PACKET-LEVEL VERDICT COUNTING (NEW: unified logic across all modes)
-        self.packet_verdicts = defaultdict(int)  # verdict_name -> count (packet-level)
-        self.seen_verdicts = set()  # (skb_addr, verdict_name) - deduplicate verdicts per packet
-        self.seen_packets = set()  # unique skb_addr
-        self.skb_state = {}  # skb_addr -> {'saw_nf_hook_slow': bool, 'has_rule_eval': bool (EVENT_TYPE_NFT_RULE+nft_immediate_eval), 'accept_counted': bool}
-
-        # NEW: Pipeline stats for Inbound/Outbound visualization
+        self.packet_verdicts = defaultdict(int) 
+        self.seen_verdicts = set()  
+        self.seen_packets = set()  
+        self.skb_state = {}  
+      
         self.stats_by_direction_layer = {
             'Inbound': defaultdict(int),
             'Outbound': defaultdict(int)
         }
 
-        # ENHANCED: Node-based statistics with detailed metrics
-        self.nodes: Dict[str, NodeStats] = {}  # node_name -> NodeStats
-        self.edges: Dict[tuple, EdgeStats] = {}  # (from, to) -> EdgeStats
-        self.skb_paths: Dict[str, List[str]] = {}  # skb_addr -> [node1, node2, ...]
-
-        # ENHANCED: Pipeline completion tracking with node definitions
-        # Define pipelines with their constituent nodes (ORDER MATTERS for display)
+        self.nodes: Dict[str, NodeStats] = {}  
+        self.edges: Dict[tuple, EdgeStats] = {}  
+        self.skb_paths: Dict[str, List[str]] = {}  
         self.pipeline_order = ['Inbound', 'Outbound', 'Local Delivery', 'Forward']
         self.pipelines: Dict[str, PipelineStats] = {
             'Inbound': PipelineStats(active_nodes={
@@ -521,13 +456,11 @@ class RealtimeStats:
         return self.hooks[hook_name]
 
     def get_node(self, node_name: str) -> NodeStats:
-        """Get or create a node's statistics"""
         if node_name not in self.nodes:
             self.nodes[node_name] = NodeStats()
         return self.nodes[node_name]
 
     def add_edge(self, from_node: str, to_node: str):
-        """Track an edge (transition) between two nodes"""
         edge_key = (from_node, to_node)
         if edge_key not in self.edges:
             self.edges[edge_key] = EdgeStats(from_node=from_node, to_node=to_node)
@@ -548,22 +481,11 @@ class RealtimeStats:
         func_name: str,
         trace_type: Optional[str],
     ):
-        """
-        Đếm verdict ở mức packet (packet-level), với dedupe theo (skb_addr, verdict_name).
 
-        Logic chuẩn:
-        - Nếu event_type == EVENT_TYPE_NFT_RULE:
-            -> Đếm tất cả verdict_name (DROP, ACCEPT, QUEUE, CONTINUE, JUMP, GOTO, ...)
-            -> Mỗi (skb_addr, verdict_name) chỉ đếm một lần.
-            -> Đánh dấu self.skb_state[skb_addr]['has_rule_eval'] = True
-
-        - Ngược lại:
-            -> Chỉ đếm ACCEPT (verdict_name == 'ACCEPT'), 1 lần / skb_addr.
-        """
         if not skb_addr or not verdict_name or verdict_name == 'UNKNOWN':
             return
 
-        # Đảm bảo skb_state tồn tại
+
         if skb_addr not in self.skb_state:
             self.skb_state[skb_addr] = {
                 'saw_nf_hook_slow': False,
@@ -571,8 +493,7 @@ class RealtimeStats:
                 'accept_counted': False,
             }
 
-        # Case 1: Rule-level NFT verdicts (EVENT_TYPE_NFT_RULE)
-        # Đếm mọi verdict từ rule-level NFT, không phụ thuộc func_name
+
         if event_type == EVENT_TYPE_NFT_RULE:
             key = (skb_addr, verdict_name)
             if key not in self.seen_verdicts:
@@ -581,8 +502,6 @@ class RealtimeStats:
                 self.skb_state[skb_addr]['has_rule_eval'] = True
             return
 
-        # Case 2: Layer-specific verdict events (TC_VERDICT, ROUTE_VERDICT, CT_VERDICT, etc.)
-        # Đếm BOTH accept AND drop verdicts
         if event_type in [EVENT_TYPE_TC_VERDICT,
                           EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
                           EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
@@ -592,7 +511,7 @@ class RealtimeStats:
                 self.packet_verdicts[verdict_name] += 1
             return
 
-        # Case 3: các event khác -> chỉ đếm ACCEPT
+
         if verdict_name == 'ACCEPT':
             key = (skb_addr, 'ACCEPT')
             if key not in self.seen_verdicts:
@@ -632,14 +551,11 @@ class RealtimeStats:
 
     def _map_to_pipeline_layer(self, layer_name: str, function: str, hook: int) -> str:
         """Map function to new pipeline layer name using FUNCTION_TO_LAYER"""
-        # First priority: Use FUNCTION_TO_LAYER mapping
         if function and function in FUNCTION_TO_LAYER:
             base_layer = FUNCTION_TO_LAYER[function]
-            # Refine by hook if needed (e.g., Netfilter → Netfilter PREROUTING)
             refined_layer = refine_layer_by_hook(function, base_layer, hook)
             return refined_layer
 
-        # Fallback: Old layer name mappings
         layer_map = {
             'IP': 'Routing Decision',
             'Firewall': 'Netfilter',
@@ -650,7 +566,6 @@ class RealtimeStats:
         if layer_name in layer_map:
             return layer_map[layer_name]
 
-        # Fallback: Function-based heuristics
         if function:
             func_lower = function.lower()
             if 'gro' in func_lower:
@@ -683,37 +598,18 @@ class RealtimeStats:
         return layer_name
 
     def _track_pipeline_membership(self, skb_addr: str, node_name: str):
-        """
-        Track which pipelines this SKB has entered.
-        SIMPLIFIED LOGIC: Just track unique SKBs per pipeline.
-
-        Rules:
-        - started: Count of unique SKBs that entered ANY node of this pipeline
-        - in_flight: Real-time count from nodes (calculated from node.in_flight_packets)
-        - completed: started - in_flight (packets that left the pipeline)
-        """
         # Check which pipelines this node belongs to
         for pipeline_name, pipeline_stats in self.pipelines.items():
             if node_name in pipeline_stats.active_nodes:
                 # Add this SKB to the pipeline's unique set
                 pipeline_stats.unique_skbs.add(skb_addr)
 
-                # MEMORY LEAK FIX: Limit unique_skbs set size to prevent unbounded growth
-                # This is CRITICAL - without this, the set grows infinitely with high traffic
                 if len(pipeline_stats.unique_skbs) > 10000:
                     # Convert to list, remove oldest 2000, convert back to set
                     skb_list = list(pipeline_stats.unique_skbs)
                     pipeline_stats.unique_skbs = set(skb_list[2000:])
 
     def _matches_filter(self, event: PacketEvent) -> bool:
-        """Check if event matches the trace filter
-
-        Args:
-            event: PacketEvent object
-
-        Returns:
-            True if event matches filter (or no filter enabled), False otherwise
-        """
         if not self.filter_enabled:
             return True
 
@@ -767,31 +663,30 @@ class RealtimeStats:
             # Apply 5-tuple filtering if enabled
             if self.filter_enabled and not self._matches_filter(event):
                 self.filtered_events += 1
-                return  # Skip this event
-            # ===== 1. Đếm verdict ở mức packet (dùng cho /api/realtime/stats.total_verdicts) =====
+                return  
             if event.skb_addr:
-                # Track unique packets
+               
                 self.seen_packets.add(event.skb_addr)
 
-                # Trạng thái per-skb
+         
                 if event.skb_addr not in self.skb_state:
                     self.skb_state[event.skb_addr] = {
                         'saw_nf_hook_slow': False,
-                        'has_rule_eval': False,   # thấy EVENT_TYPE_NFT_RULE + nft_immediate_eval
+                        'has_rule_eval': False,   
                         'accept_counted': False,
                     }
 
-                # Ghi nhận là packet này đi qua nf_hook_slow
+                
                 if event.function and 'nf_hook_slow' in event.function:
                     self.skb_state[event.skb_addr]['saw_nf_hook_slow'] = True
 
-                # GC cho skb_state
+               
                 if len(self.skb_state) > 10000:
                     oldest = list(self.skb_state.keys())[:2000]
                     for k in oldest:
                         del self.skb_state[k]
 
-            # Đếm verdict (unified logic via helper)
+        
             if event.verdict_name and event.verdict_name != 'UNKNOWN' and event.skb_addr:
                 self.count_packet_verdict(
                     skb_addr=event.skb_addr,
@@ -807,42 +702,37 @@ class RealtimeStats:
                     for k in oldest:
                         self.seen_verdicts.discard(k)
 
-            # ===== 2. NF_VERDICT chỉ dùng để đếm verdict, KHÔNG đưa vào pipeline graph =====
+
             if event.event_type == EVENT_TYPE_NF_VERDICT:
-                # ở đây ta đã đếm verdict ở trên rồi, nên return luôn
                 return
 
-            # ===== 3. Phần còn lại: cập nhật hook/layer, nodes, edges, pipelines =====
+
             hook_name = event.hook_name
             layer_name = event.layer
 
-            # Nếu hook UNKNOWN thì bỏ qua (nft_immediate_eval & nft_do_chain đều có hook)
+
             if hook_name == "UNKNOWN" or not layer_name:
                 return
 
-            # --- Detect direction + map sang node pipeline ---
             hook = event.hook if event.hook != 255 else 0
             direction = self._detect_direction(hook_name, layer_name, event.function or '', hook)
             pipeline_layer = self._map_to_pipeline_layer(layer_name, event.function or '', hook)
             self.stats_by_direction_layer[direction][pipeline_layer] += 1
 
-            # --- NodeStats cho node này ---
             node = self.get_node(pipeline_layer)
 
-            # Latency (µs) kể từ lần đầu thấy skb
             latency_us = 0.0
             if event.skb_addr and event.skb_addr in self.skb_tracking:
                 first_ts = self.skb_tracking[event.skb_addr]['first_ts']
                 latency_us = (event.timestamp - first_ts) * 1_000_000
 
-            # Pass verdict xuống NodeStats cho rule-level NFT và layer-specific verdict events
             verdict_to_count = None
             if event.event_type == EVENT_TYPE_NFT_RULE:
                 verdict_to_count = event.verdict_name
             elif event.event_type in [EVENT_TYPE_TC_VERDICT,
                                        EVENT_TYPE_CT_VERDICT, EVENT_TYPE_ROUTE_VERDICT,
                                        EVENT_TYPE_TCP_DROP, EVENT_TYPE_UDP_DROP, EVENT_TYPE_SOCK_DROP]:
-                # For layer-specific verdict events, also pass verdict to NodeStats
+          
                 verdict_to_count = event.verdict_name
 
             node.add_event(
@@ -853,7 +743,7 @@ class RealtimeStats:
                 error=(event.error_code > 0)
             )
 
-            # --- Track path, edges, pipeline membership ---
+          
             if event.skb_addr:
                 if event.skb_addr not in self.skb_paths:
                     self.skb_paths[event.skb_addr] = []
@@ -875,7 +765,6 @@ class RealtimeStats:
                             ns.in_flight_packets.discard(k)
                         del self.skb_paths[k]
 
-            # --- HookStats / LayerStats cũ (phần dưới giữ nguyên như code của cậu) ---
             hook_stats = self.get_hook(hook_name)
             hook_stats.packets_total += 1
             self.total_packets += 1
@@ -928,11 +817,6 @@ class RealtimeStats:
             self.recent_events.append(asdict(event))
 
     def _compute_drop_from_nodes(self) -> int:
-        """Compute total DROP count from Netfilter node statistics
-
-        This ensures DROP verdict counts are synchronized with node-level drop_count
-        displayed in the Enhanced Packet Pipeline Flow panel.
-        """
         drop_total = 0
         for node_name, node_stats in self.nodes.items():
             if node_name.startswith("Netfilter"):
@@ -942,8 +826,7 @@ class RealtimeStats:
     def get_summary(self) -> Dict:
         """Get current statistics summary - optimized for frontend graph"""
         with self._lock:
-            # PACKET-LEVEL VERDICT COUNTING: Handle nf_hook_slow without rule_eval → ACCEPT
-            # SYNCHRONIZED WITH SessionStatsTracker logic
+
             for skb_addr, state in self.skb_state.items():
                 if state.get('saw_nf_hook_slow') and not state.get('has_rule_eval') and not state.get('accept_counted'):
                     verdict_key = (skb_addr, 'ACCEPT')
@@ -964,7 +847,6 @@ class RealtimeStats:
                 if hook_name not in HOOK_ORDER:
                     hooks_data[hook_name] = hook_stats.to_dict()
 
-            # ENHANCED: Serialize nodes and edges with packet rate
             nodes_data = {}
             for node_name, node_stats in self.nodes.items():
                 nodes_data[node_name] = node_stats.to_dict(current_ts)
@@ -973,8 +855,6 @@ class RealtimeStats:
             for edge_stats in self.edges.values():
                 edges_data.append(edge_stats.to_dict())
 
-            # ENHANCED: Pipeline statistics (ORDERED for consistent display)
-            # Use OrderedDict to maintain order from pipeline_order list
             pipelines_data = []
             for pipeline_name in self.pipeline_order:
                 if pipeline_name in self.pipelines:
@@ -983,7 +863,7 @@ class RealtimeStats:
                     pipeline_dict['name'] = pipeline_name
                     pipelines_data.append(pipeline_dict)
 
-            # ENHANCED: Top Latency Contributors (for latency hotspot panel)
+           
             latency_ranking = []
             total_latency = 0
             for node_name, node_stats in self.nodes.items():
@@ -1083,10 +963,6 @@ class RealtimeStats:
                 })
             }
 
-# ============================================
-# HELPER FUNCTIONS
-# ============================================
-
 def format_ip(ip_int: int) -> str:
     """Format IP address from integer"""
     if ip_int == 0:
@@ -1128,9 +1004,7 @@ def resolve_function_name(bpf_obj, func_ip: int) -> str:
         pass
     return f"func_{hex(func_ip)}"
 
-# ============================================
-# REALTIME TRACER CLASS
-# ============================================
+
 
 class RealtimeTracer:
     """Main realtime tracer with eBPF and Flask-SocketIO"""
@@ -1191,7 +1065,7 @@ class RealtimeTracer:
             print("[*] Compiling BPF program...")
             self.bpf = BPF(text=bpf_code)
             
-            # FIXED: 54 critical networking functions aligned with full trace mode
+           
             functions_to_trace = [
                 # === INBOUND PIPELINE ===
                 # NIC Layer
@@ -1248,7 +1122,7 @@ class RealtimeTracer:
                 'udp_unicast_rcv_skb',
 
                 # Socket
-                # 'sock_def_readable',  # REMOVED: Generates too many low-value events
+                # 'sock_def_readable',  
                 'sk_filter_trim_cap',
 
                 # Forward
@@ -1331,7 +1205,7 @@ class RealtimeTracer:
                     ("func_ip", ct.c_uint64),
                     ("function_name", ct.c_char * 64),
                     ("comm", ct.c_char * 16),
-                    ("trace_type", ct.c_uint8),  # NEW: 0=none, 1=rule_eval, 2=chain_exit, 3=hook_exit
+                    ("trace_type", ct.c_uint8),  
                 ]
             
             event = ct.cast(data, ct.POINTER(TraceEvent)).contents
@@ -1346,9 +1220,8 @@ class RealtimeTracer:
                     func_name = resolve_function_name(self.bpf, event.func_ip)
                     self.func_name_cache[event.func_ip] = func_name
 
-                    # MEMORY LEAK FIX: Limit func_name_cache size
+
                     if len(self.func_name_cache) > 1000:
-                        # Remove oldest 200 entries (keep recent 800)
                         keys_to_remove = list(self.func_name_cache.keys())[:200]
                         for key in keys_to_remove:
                             del self.func_name_cache[key]
@@ -1394,13 +1267,12 @@ class RealtimeTracer:
                 rule_seq=event.rule_seq if event.rule_seq > 0 else None,
                 rule_handle=event.rule_handle if event.rule_handle > 0 else None,
                 queue_num=event.queue_num if event.queue_num > 0 else None,
-                trace_type=trace_type_str  # NEW: Add trace_type for packet-level verdict counting
+                trace_type=trace_type_str  
             )
             
-            # Process event and update stats (no longer emit individual events)
+
             self.stats.process_event(packet_event)
-            # Comment out individual event emission - only send aggregated stats every 1s
-            # self.socketio.emit('packet_event', asdict(packet_event))
+
             
         except Exception as e:
             print(f"[!] Error handling event: {e}")
@@ -1556,16 +1428,14 @@ class RealtimeTracer:
         self.func_name_cache.clear()
         self.stats.reset()
 
-# ============================================
-# FLASK APPLICATION
-# ============================================
+
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'packet-tracer-realtime-2024'
 app.config['JSON_SORT_KEYS'] = False
 CORS(app)
 
-# CRITICAL FIX: Proper SocketIO configuration
+
 socketio = SocketIO(
     app, 
     cors_allowed_origins="*", 

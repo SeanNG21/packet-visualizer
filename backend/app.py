@@ -24,9 +24,6 @@ from auth import init_default_user, authenticate_user, create_tokens, token_requ
 from metrics_api import register_metrics_api
 from realtime_timeseries_api import register_realtime_metrics_api
 
-# ============================================
-# UNIFIED PIPELINE MODEL - Single Source of Truth
-# ============================================
 from pipeline_model import (
     # Constants
     HOOK_MAP, VERDICT_MAP, ERROR_MAP, PROTO_MAP,
@@ -54,9 +51,7 @@ from pipeline_model import (
     EXCLUDED_PORTS as UNIFIED_EXCLUDED_PORTS, should_filter_event
 )
 
-# ============================================
-# UNIFIED SESSION ENGINE - New Full Session Trace
-# ============================================
+
 from unified_event import UnifiedEvent, create_event_from_bpf
 from session_engine import SessionEngine, create_session_engine
 from offline_replay import OfflineReplayEngine, replay_session_from_log
@@ -70,17 +65,16 @@ except ImportError:
 
 app = Flask(__name__)
 
-# Database configuration
+
 DB_PATH = os.path.join(os.path.dirname(__file__), "nft_tracer.db")
 app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{DB_PATH}'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['JWT_SECRET_KEY'] = os.environ.get('JWT_SECRET_KEY', 'your-secret-key-change-in-production')
 
-# Initialize extensions
+
 db.init_app(app)
 jwt = JWTManager(app)
 
-# CORS configuration - allow authentication headers
 CORS(app, resources={r"/api/*": {
     "origins": "*",
     "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -118,23 +112,17 @@ EXCLUDED_PORTS = set([
 ])
 TRACE_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "data", "cache", "trace_config.json")
 
-# MEMORY LEAK FIX: Limit completed_traces to prevent unbounded memory growth
-# Max 5000 traces = ~250MB - 2.5GB (depending on trace size)
+
 MAX_COMPLETED_TRACES = 5000
-# Remove oldest 1000 traces when limit is reached
+
 CLEANUP_BATCH_SIZE = 1000
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# Event type constants imported from pipeline_model
-
-# EVENT_TYPE_TO_LAYER imported from pipeline_model
-
-# FUNCTION_TO_LAYER imported from pipeline_model
 
 FIXED_TRACE_FUNCTIONS = list(FUNCTION_TO_LAYER.keys())
 
-# PIPELINE_STRUCTURE replaced by PIPELINE_TOPOLOGY from pipeline_model
+
 
 LAYER_ORDER = {}
 for direction, pipeline_info in PIPELINE_TOPOLOGY.items():
@@ -157,7 +145,7 @@ def is_blacklisted(func_name: str) -> bool:
     return False
 
 
-# refine_layer_by_hook imported from pipeline_model
+
 
     return base_layer
 
@@ -312,8 +300,8 @@ class UniversalEvent:
     dst_port: int
     length: int
     comm: str
-    verdict: int = 255  # NEW: Layer verdict (255 = no verdict)
-    error_code: int = 0  # NEW: Error code from layer
+    verdict: int = 255  
+    error_code: int = 0  
 
 @dataclass
 class PacketTrace:
@@ -334,19 +322,17 @@ class PacketTrace:
     total_rules_evaluated: int = 0
     verdict_changes: int = 0
 
-    # NEW: Layer drop tracking (unified with realtime)
     layer_drop_detected: bool = False
     drop_layer: Optional[str] = None
     drop_function: Optional[str] = None
     drop_timestamp: Optional[int] = None
     drop_verdict_code: Optional[int] = None
 
-    # NEW: Layer verdict tracking (separate from NFT verdicts)
-    layer_verdict_count: int = 0  # Total layer verdicts
-    layer_verdicts_by_type: Dict[str, int] = None  # Verdict breakdown (ACCEPT, DROP, etc.)
 
-    # NEW: Drop tracking per layer
-    drops_by_layer: Dict[str, int] = None  # Count drops for each layer
+    layer_verdict_count: int = 0  
+    layer_verdicts_by_type: Dict[str, int] = None  
+
+    drops_by_layer: Dict[str, int] = None  
 
     functions_called: List[str] = None
     unique_functions: int = 0
@@ -372,16 +358,8 @@ class PacketTrace:
         self._func_last_seen = {}
 
     def add_nft_event(self, event: NFTEvent):
-        """
-        Add NFT event to trace.
-
-        CRITICAL: Also set direction based on hook if not already set.
-        This ensures packets with ONLY NFT events (no function calls)
-        still have correct direction.
-        """
         DEDUP_WINDOW_NS = 5000
 
-        # CRITICAL FIX: Set direction from NFT hook if not already set
         if self.direction is None and event.hook != 255:
             if event.hook in [0, 1, 2]:  # PREROUTING, INPUT, FORWARD
                 self.direction = 'Inbound'
@@ -468,15 +446,13 @@ class PacketTrace:
         if self.direction is None:
             self.direction = direction
 
-        # RELAXED DEDUP: Only deduplicate if same event within 100 microseconds (100000ns)
-        # This allows multiple events from different parts of same layer
         dedup_key = (func_name, layer)
         last_ts = self._func_last_seen.get(dedup_key, 0)
-        if event.timestamp - last_ts < 100000:  # 100us instead of 1us
+        if event.timestamp - last_ts < 100000:  
             return
         self._func_last_seen[dedup_key] = event.timestamp
 
-        # node is the same as layer (pipeline node name)
+
         node = layer
 
         event_dict = {
@@ -484,27 +460,25 @@ class PacketTrace:
             'trace_type': 'function_call',
             'function': func_name,
             'layer': layer,
-            'node': node,         # NEW: Add node for pipeline visualization
-            'direction': direction,  # NEW: Add direction (Inbound/Outbound/Forward)
+            'node': node,         
+            'direction': direction, 
             'cpu_id': event.cpu_id,
             'comm': event.comm
         }
 
-        # NEW: Add layer verdict if present (distinguish from NFT verdict)
+
         if event.verdict != 255:
             verdict_str = self._verdict_str(event.verdict)
             event_dict['layer_verdict'] = verdict_str
             event_dict['layer_verdict_code'] = event.verdict
 
-            # Count layer verdicts (separate from NFT verdicts)
             self.layer_verdict_count += 1
             self.layer_verdicts_by_type[verdict_str] += 1
 
-            # Count drops per layer (all drops, not just first)
+
             if verdict_str == 'DROP':
                 self.drops_by_layer[layer] += 1
 
-            # CRITICAL: Track FIRST layer drop (for packet final verdict)
             if verdict_str == 'DROP' and not self.layer_drop_detected:
                 self.layer_drop_detected = True
                 self.drop_layer = layer
@@ -512,7 +486,7 @@ class PacketTrace:
                 self.drop_timestamp = event.timestamp
                 self.drop_verdict_code = event.verdict
 
-        # NEW: Add error if present
+
         if event.error_code > 0:
             event_dict['error_code'] = event.error_code
 
@@ -583,7 +557,7 @@ class PacketTrace:
             'Forward': defaultdict(lambda: {'count': 0, 'drops': 0})
         }
 
-        # Build edges (transitions between layers)
+
         edges_by_direction = {
             'Inbound': defaultdict(int),
             'Outbound': defaultdict(int),
@@ -597,10 +571,7 @@ class PacketTrace:
             layer = stage['layer']
             direction = stage['direction']
 
-            # Count packets per layer per direction
             stats_by_direction[direction][layer]['count'] += 1
-
-            # Track edges (layer transitions)
             if prev_layer and prev_direction == direction:
                 edge_key = f"{prev_layer} -> {layer}"
                 edges_by_direction[direction][edge_key] += 1
@@ -608,14 +579,12 @@ class PacketTrace:
             prev_layer = layer
             prev_direction = direction
 
-        # Count drops from events with layer_verdict = DROP
         for event in self.events:
             if event.get('layer_verdict') == 'DROP':
                 layer = event.get('layer', 'Unknown')
                 direction = event.get('direction', 'Inbound')
                 stats_by_direction[direction][layer]['drops'] += 1
 
-        # Format output similar to realtime pipeline stats
         pipelines = {}
         for direction in ['Inbound', 'Outbound', 'Forward']:
             if stats_by_direction[direction]:
@@ -656,7 +625,7 @@ class PacketTrace:
         CRITICAL: Outbound packets are ALWAYS valuable because they show
         the complete outbound path (Application -> Driver TX).
         """
-        # ALWAYS export outbound packets (they show complete outbound flow)
+
         if self.direction == 'Outbound':
             return True
 
@@ -702,12 +671,12 @@ class PacketTrace:
                         'timestamp': event['timestamp'],
                         'function': event['function'],
                         'layer': event['layer'],
-                        'node': event.get('node', event['layer']),  # NEW: Include node
-                        'direction': event.get('direction', 'Unknown'),  # NEW: Include direction
+                        'node': event.get('node', event['layer']),  
+                        'direction': event.get('direction', 'Unknown'), 
                         'cpu_id': event['cpu_id'],
                         'comm': event['comm']
                     }
-                    # NEW: Include layer verdict if present (distinguish from NFT verdict)
+
                     if 'layer_verdict' in event:
                         simple_event['layer_verdict'] = event['layer_verdict']
                         simple_event['layer_verdict_code'] = event['layer_verdict_code']
@@ -715,41 +684,32 @@ class PacketTrace:
                         simple_event['error_code'] = event['error_code']
                     simplified_events.append(simple_event)
                 elif trace_type in ['chain_exit', 'rule_eval', 'hook_exit']:
-                    # FIX: Filter out nested chain_exit (depth > 0) to clean up JSON output
-                    # Only keep: main chain_exit (depth=0), all rule_eval, and hook_exit
                     if trace_type == 'chain_exit' and event.get('chain_depth', 0) > 0:
-                        continue  # Skip nested chain exits (only keep main chain exit)
+                        continue  
                     nft_events.append(event)
 
-            # NEW: Build realtime_like_stats from pipeline_stages
-            realtime_like_stats = self._build_realtime_stats()
 
-            # FIX: Branch detection - check ALL events, not just last 3
+            realtime_like_stats = self._build_realtime_stats()
             branch = "UNKNOWN"
             if self.direction == "Inbound":
-                # Check ALL function_call events for layer information
                 all_layers = [e.get('layer', '') for e in sorted_events if e.get('trace_type') == 'function_call']
 
-                # Check for INPUT/Local Delivery in ALL events
                 if any('INPUT' in layer or 'Local Delivery' in layer for layer in all_layers):
                     branch = "LOCAL_DELIVERY"
                 elif any('FORWARD' in layer for layer in all_layers):
                     branch = "FORWARD"
                 else:
-                    # Fallback: Check nft_events hooks
                     nft_hooks = [e.get('hook') for e in sorted_events
                                 if e.get('trace_type') in ['chain_exit', 'hook_exit', 'rule_eval']]
-                    if 1 in nft_hooks:  # Hook 1 = INPUT
+                    if 1 in nft_hooks:  
                         branch = "LOCAL_DELIVERY"
-                    elif 2 in nft_hooks:  # Hook 2 = FORWARD
+                    elif 2 in nft_hooks:  
                         branch = "FORWARD"
                     else:
-                        branch = "LOCAL_DELIVERY"  # Default for Inbound
+                        branch = "LOCAL_DELIVERY"  
             elif self.direction == "Outbound":
                 branch = "OUTPUT"
 
-            # CRITICAL: Unified verdict logic (session trace + realtime)
-            # Priority: Layer drop > NFT verdict > Default ACCEPT
             if self.layer_drop_detected:
                 final_verdict = "DROP"
                 drop_info = {
@@ -777,26 +737,26 @@ class PacketTrace:
                 'first_seen': self.first_seen,
                 'last_seen': self.last_seen,
                 'duration_ns': self.last_seen - self.first_seen,
-                'direction': self.direction or 'Unknown',  # ADD: Export direction for debugging
+                'direction': self.direction or 'Unknown',  
                 'branch': branch,
                 'functions_path': self.functions_called,
                 'unique_functions': self.unique_functions,
                 'total_functions_called': total_function_calls,
-                'final_verdict': final_verdict,  # UNIFIED: Layer drop or NFT verdict
+                'final_verdict': final_verdict, 
                 'total_rules_evaluated': self.total_rules_evaluated,
                 'verdict_changes': self.verdict_changes,
-                'layer_verdict_count': self.layer_verdict_count,  # NEW: Layer verdict count
-                'layer_verdicts_by_type': dict(self.layer_verdicts_by_type),  # NEW: Layer verdict breakdown
-                'drops_by_layer': dict(self.drops_by_layer),  # NEW: Drop count per layer
-                'total_layer_drops': sum(self.drops_by_layer.values()),  # NEW: Total drops across all layers
+                'layer_verdict_count': self.layer_verdict_count,  
+                'layer_verdicts_by_type': dict(self.layer_verdicts_by_type),  
+                'drops_by_layer': dict(self.drops_by_layer), 
+                'total_layer_drops': sum(self.drops_by_layer.values()),  
                 'events': simplified_events,
                 'nft_events': nft_events,
                 'all_events_count': len(simplified_events),
                 'nft_events_count': len(nft_events),
-                'realtime_like_stats': realtime_like_stats  # NEW: Add pipeline stats like realtime
+                'realtime_like_stats': realtime_like_stats  
             }
 
-            # Add drop_info if packet was dropped at any layer
+
             if drop_info:
                 result['drop_info'] = drop_info
 
@@ -826,8 +786,6 @@ class PacketTrace:
                 })
                 seen_layers.add(layer)
 
-        # CRITICAL: Unified verdict logic (same as full mode)
-        # Priority: Layer drop > NFT verdict > Default ACCEPT
         if self.layer_drop_detected:
             final_verdict = "DROP"
             drop_info = {
@@ -865,7 +823,7 @@ class PacketTrace:
 
             'hook': self.hook,
             'hook_name': self._hook_name(self.hook),
-            'final_verdict': final_verdict,  # UNIFIED: Layer drop or NFT verdict
+            'final_verdict': final_verdict,  
             'total_rules_evaluated': self.total_rules_evaluated,
             'verdict_changes': self.verdict_changes,
 
@@ -882,7 +840,6 @@ class PacketTrace:
             'nft_events_count': len(nft_events),
         }
 
-        # Add drop_info if packet was dropped at any layer
         if drop_info:
             result['drop_info'] = drop_info
 
@@ -917,7 +874,6 @@ class TraceSession:
         self.bpf_full = None
         self.thread = None
 
-        # NEW: Trace filtering (filter events by IP/port/comm)
         self.trace_filter = trace_filter or {}
         self.filter_enabled = bool(trace_filter and any(trace_filter.values()))
 
@@ -946,14 +902,12 @@ class TraceSession:
             'Outbound': defaultdict(int)
         }
 
-        # NEW: Verdict tracking (separate for NFT and layer verdicts)
-        self.nft_verdicts = defaultdict(int)  # NFT verdict counts
-        self.layer_verdicts = defaultdict(int)  # Layer verdict counts (conntrack, tc, routing, etc.)
 
-        # NEW: Drop tracking per layer
-        self.drops_by_layer = defaultdict(int)  # Count of DROP verdicts per layer
+        self.nft_verdicts = defaultdict(int)  
+        self.layer_verdicts = defaultdict(int)  
 
-        # NEW: Unified session engine for full mode
+        self.drops_by_layer = defaultdict(int)  
+
         self.session_engine: Optional[SessionEngine] = None
         if mode == "full":
             log_file_path = os.path.join(OUTPUT_DIR, f"{session_id}_events.jsonl")
@@ -973,62 +927,42 @@ class TraceSession:
             print(f"[DEBUG] Trace filter active: {self.trace_filter}")
 
     def _matches_filter(self, event) -> bool:
-        """
-        Check if event matches trace filter.
-        Filter format: {
-            'src_ip': '192.168.1.100',
-            'dst_ip': '10.0.0.1',
-            'src_port': 12345,
-            'dst_port': 80,
-            'protocol': 6,  # TCP (1=ICMP, 6=TCP, 17=UDP, 58=ICMPv6, 132=SCTP)
-            'comm': 'curl'
-        }
-        Returns True if filter disabled or event matches.
-        """
         if not self.filter_enabled:
             return True
 
-        # Helper to format IP for comparison
         def format_ip(ip_int):
             if ip_int == 0:
                 return None
             return socket.inet_ntoa(struct.pack('!I', ip_int))
 
-        # Check src_ip
         if self.trace_filter.get('src_ip'):
             event_src_ip = format_ip(event.src_ip) if hasattr(event, 'src_ip') else None
             if event_src_ip != self.trace_filter['src_ip']:
                 return False
 
-        # Check dst_ip
         if self.trace_filter.get('dst_ip'):
             event_dst_ip = format_ip(event.dst_ip) if hasattr(event, 'dst_ip') else None
             if event_dst_ip != self.trace_filter['dst_ip']:
                 return False
 
-        # Check src_port
         if self.trace_filter.get('src_port'):
             event_src_port = event.src_port if hasattr(event, 'src_port') else 0
             if event_src_port != int(self.trace_filter['src_port']):
                 return False
 
-        # Check dst_port
         if self.trace_filter.get('dst_port'):
             event_dst_port = event.dst_port if hasattr(event, 'dst_port') else 0
             if event_dst_port != int(self.trace_filter['dst_port']):
                 return False
 
-        # Check protocol
         if self.trace_filter.get('protocol'):
             event_protocol = event.protocol if hasattr(event, 'protocol') else 0
             if event_protocol != int(self.trace_filter['protocol']):
                 return False
 
-        # Check comm (process name)
         if self.trace_filter.get('comm'):
             event_comm = event.comm.decode('utf-8', errors='ignore') if hasattr(event, 'comm') else ''
             filter_comm = self.trace_filter['comm']
-            # Support partial match
             if filter_comm.lower() not in event_comm.lower():
                 return False
 
@@ -1042,7 +976,6 @@ class TraceSession:
         """
         self.completed_traces.append(trace)
         if len(self.completed_traces) > MAX_COMPLETED_TRACES:
-            # Remove oldest traces (from the beginning of the list)
             del self.completed_traces[:CLEANUP_BATCH_SIZE]
 
     def start(self) -> bool:
@@ -1086,26 +1019,21 @@ class TraceSession:
     def _start_full_mode(self) -> bool:
         print("[*] Starting FULL mode (Integrated: Functions + NFT verdicts)...")
         print("[*] Using FIXED set of representative functions across all layers...")
-
-        # CRITICAL: Exclude functions that have dedicated kprobes or wrong prototypes
-        # These functions should NOT be attached to trace_skb_func to avoid:
-        # 1. Double tracing
-        # 2. Incorrect argument parsing
         EXCLUDED_FROM_GENERIC_TRACE = {
             # Optimized inbound layer functions
-            'dev_gro_receive',      # GRO: dedicated kprobe
-            'tcf_classify',         # TC Ingress: dedicated kprobe/kretprobe
-            'nf_conntrack_in',      # Conntrack: dedicated kprobe/kretprobe
-            'ip_route_input_noref', # Routing Decision: dedicated kprobe/kretprobe
-            'tcp_v4_rcv',           # TCP: dedicated kprobe
-            'tcp_v4_send_reset',    # TCP drop: dedicated kprobe
-            '__udp4_lib_rcv',       # UDP: dedicated kprobe
-            'tcp_queue_rcv',        # Socket: dedicated kprobe
-            'udp_queue_rcv_skb',    # Socket: dedicated kprobe
+            'dev_gro_receive',      
+            'tcf_classify',         
+            'nf_conntrack_in',      
+            'ip_route_input_noref', 
+            'tcp_v4_rcv',           
+            'tcp_v4_send_reset',    
+            '__udp4_lib_rcv',       
+            'tcp_queue_rcv',       
+            'udp_queue_rcv_skb',    
             # Netfilter/NFT functions
-            'nft_do_chain',         # NFT: dedicated kprobe/kretprobe
-            'nft_immediate_eval',   # NFT: dedicated kprobe
-            'nf_hook_slow',         # Netfilter: dedicated kprobe/kretprobe
+            'nft_do_chain',         
+            'nft_immediate_eval',   
+            'nf_hook_slow',         
         }
 
         functions_to_trace = [
@@ -1358,21 +1286,16 @@ class TraceSession:
         if hasattr(self, 'thread') and self.thread:
             self.thread.join(timeout=2.0)
 
-        # MEMORY LEAK FIX: Clear all traces before export
         with self.lock:
-            # CRITICAL: Prioritize outbound packets, then take remaining inbound
-            # This ensures outbound traces are always exported even if > 1000 total packets
             all_traces = list(self.packet_traces.items())
 
             # Separate by direction
             outbound_traces = [(k, t) for k, t in all_traces if t.direction == 'Outbound']
             other_traces = [(k, t) for k, t in all_traces if t.direction != 'Outbound']
-
-            # Add all outbound traces first (they show complete outbound flow)
             for skb_addr, trace in outbound_traces:
                 self._add_completed_trace(trace)
 
-            # Then add up to (1000 - outbound_count) other traces
+
             remaining_limit = max(0, 1000 - len(outbound_traces))
             for skb_addr, trace in other_traces[:remaining_limit]:
                 self._add_completed_trace(trace)
@@ -1382,7 +1305,7 @@ class TraceSession:
 
         output_path = self._export_json()
 
-        # MEMORY LEAK FIX: Clear completed traces after export
+
         with self.lock:
             self.completed_traces.clear()
             self.events_by_func.clear()
@@ -1397,10 +1320,8 @@ class TraceSession:
             self.func_id_to_name.clear()
             self.functions = []
 
-        # Cleanup session engine if exists
         if hasattr(self, 'session_engine') and self.session_engine:
             try:
-                # Stop event logging (closes JSONL file)
                 self.session_engine.stop_logging()
                 print(f"[✓] Session engine logging stopped. Events logged: {self.session_engine.event_logger.events_logged if self.session_engine.event_logger else 0}")
                 self.session_engine = None
@@ -1410,7 +1331,6 @@ class TraceSession:
 
         if self.bpf_nft:
             try:
-                # Clear BPF maps before cleanup
                 for map_name in ['skb_info_map', 'depth_map', 'hook_map', 'hook_skb_map']:
                     try:
                         bpf_map = self.bpf_nft.get_table(map_name)
@@ -1424,7 +1344,6 @@ class TraceSession:
 
         if hasattr(self, 'bpf_full') and self.bpf_full:
             try:
-                # Clear BPF maps before cleanup (including new packet_info_map)
                 for map_name in ['skb_info_map', 'depth_map', 'hook_map', 'hook_skb_map', 'packet_info_map']:
                     try:
                         bpf_map = self.bpf_full.get_table(map_name)
@@ -1435,8 +1354,6 @@ class TraceSession:
                 self.bpf_full = None
             except:
                 pass
-
-        # Force garbage collection
         gc.collect()
 
         return output_path
@@ -1478,9 +1395,8 @@ class TraceSession:
         event = self.bpf_nft["events"].event(data)
         nft_event = NFTEvent.from_bpf_event(event)
 
-        # NEW: Apply trace filter
         if not self._matches_filter(event):
-            return  # Skip this event
+            return  
 
         with self.lock:
             self.total_events += 1
@@ -1527,9 +1443,8 @@ class TraceSession:
 
         event = ct.cast(data, ct.POINTER(FullEvent)).contents
 
-        # NEW: Apply trace filter
         if not self._matches_filter(event):
-            return  # Skip this event
+            return 
 
         with self.lock:
             self.total_events += 1
@@ -1539,11 +1454,9 @@ class TraceSession:
             if skb_addr == 0:
                 return
 
-            # FIX: Detect direction BEFORE creating packet_key to prevent OUTPUT/INPUT merge
             direction = "Unknown"
 
-            if event.event_type == EVENT_TYPE_FUNCTION_CALL:  # Function call event
-                # Detect function name and direction first
+            if event.event_type == EVENT_TYPE_FUNCTION_CALL:  
                 func_name = kallsyms.lookup(event.func_ip)
                 if not func_name:
                     func_name = event.function_name.decode('utf-8', errors='ignore').strip()
@@ -1554,33 +1467,25 @@ class TraceSession:
                     base_layer = FUNCTION_TO_LAYER[func_name]
                     layer = refine_layer_by_hook(func_name, base_layer, event.hook)
                     direction = detect_packet_direction(func_name, layer)
-            elif event.event_type in [EVENT_TYPE_NFT_CHAIN, EVENT_TYPE_NFT_RULE, EVENT_TYPE_NF_VERDICT]:  # NFT events
-                # Detect direction from hook
-                if event.hook in [0, 1, 2]:  # PREROUTING, INPUT, FORWARD
+            elif event.event_type in [EVENT_TYPE_NFT_CHAIN, EVENT_TYPE_NFT_RULE, EVENT_TYPE_NF_VERDICT]:
+                if event.hook in [0, 1, 2]:  
                     direction = 'Inbound'
-                elif event.hook in [3, 4]:   # OUTPUT, POSTROUTING
+                elif event.hook in [3, 4]:   
                     direction = 'Outbound'
-            elif event.event_type >= 10 and event.event_type <= 41:  # Layer-specific events (INBOUND 10-25, OUTBOUND 30-41)
-                # Get layer from event type
+            elif event.event_type >= 10 and event.event_type <= 41:  
                 layer = EVENT_TYPE_TO_LAYER.get(event.event_type, 'Unknown')
-
-                # Detect direction based on event type range
                 if event.event_type >= 10 and event.event_type <= 25:
-                    # Inbound layers: GRO, TC Ingress, Conntrack, Routing Decision, TCP/UDP, Socket
                     direction = 'Inbound'
                 elif event.event_type >= 30 and event.event_type <= 41:
-                    # Outbound layers: Application, TCP/UDP Output, Routing Lookup, TC Egress, Driver TX
                     direction = 'Outbound'
                 else:
-                    # Fallback: use layer-based detection
                     func_name_temp = event.function_name.decode('utf-8', errors='ignore').strip() if hasattr(event, 'function_name') else ''
                     direction = detect_packet_direction(func_name_temp, layer, event.hook)
 
-            # Create packet_key WITH direction
             packet_key = self._make_packet_key(
                 skb_addr, event.src_ip, event.dst_ip,
                 event.src_port, event.dst_port, event.protocol,
-                direction  # CRITICAL: Add direction to prevent loopback merge
+                direction  
             )
 
             if packet_key not in self.packet_traces:
@@ -1588,30 +1493,25 @@ class TraceSession:
                     skb_addr=skb_addr, first_seen=event.timestamp,
                     last_seen=event.timestamp, events=[], mode="full"
                 )
-                # DEBUG: Log new trace creation
-                if self.total_events % 100 == 0:  # Log every 100 events to reduce noise
+
+                if self.total_events % 100 == 0:  
                     print(f"[DEBUG] New trace: key={packet_key[:80]}... direction={direction}")
 
             trace = self.packet_traces[packet_key]
 
             if event.event_type == 0:
-                # func_name already detected above
+
                 self.events_by_func[func_name] += 1
 
-                # MEMORY LEAK FIX: Limit events_by_func dict size
                 if len(self.events_by_func) > 500:
-                    # Keep only top 300 functions by count
                     sorted_funcs = sorted(self.events_by_func.items(), key=lambda x: x[1], reverse=True)
                     self.events_by_func = defaultdict(int, dict(sorted_funcs[:300]))
 
                 if func_name in FUNCTION_TO_LAYER:
                     base_layer = FUNCTION_TO_LAYER[func_name]
                     layer = refine_layer_by_hook(func_name, base_layer, event.hook)
-                    # direction already detected above
                     self.stats_by_direction_layer[direction][layer] += 1
 
-                # CRITICAL: Function call events NEVER have verdicts!
-                # Only layer verdict events (TC_VERDICT, CT_VERDICT, etc.) have verdicts
                 hook_value = event.hook if hasattr(event, 'hook') else 255
                 hook_name = PacketTrace._hook_str(hook_value) if hook_value != 255 else "UNKNOWN"
 
@@ -1621,12 +1521,11 @@ class TraceSession:
                     protocol=event.protocol, src_ip=event.src_ip, dst_ip=event.dst_ip,
                     src_port=event.src_port, dst_port=event.dst_port,
                     length=event.length, comm=event.comm.decode('utf-8', errors='ignore'),
-                    verdict=255,  # NO verdict for function calls
-                    error_code=0  # NO error_code for function calls
+                    verdict=255,  
+                    error_code=0 
                 )
                 trace.add_universal_event(universal_event, hook=hook_value)
 
-                # NEW: Feed event to session engine for JSONL logging
                 if self.session_engine:
                     try:
                         unified_event = UnifiedEvent(
@@ -1656,15 +1555,13 @@ class TraceSession:
                         )
                         self.session_engine.process_unified_event(unified_event)
 
-                        # DEBUG: Log outbound function calls to verify they're being processed
                         if direction == 'Outbound' and self.total_events % 100 == 0:
                             print(f"[OUTBOUND] {func_name} -> {layer} (skb={hex(event.skb_addr)})")
                     except Exception as e:
-                        pass  # Don't let logging errors break tracing
+                        pass  
 
                 if REALTIME_AVAILABLE and realtime:
                     try:
-                        # CRITICAL: Map function to layer for pipeline graph visualization
                         base_layer = FUNCTION_TO_LAYER.get(func_name, 'Unknown')
                         layer = refine_layer_by_hook(func_name, base_layer, event.hook)
                         direction = detect_packet_direction(func_name, layer)
@@ -1672,8 +1569,8 @@ class TraceSession:
                         realtime.process_session_event({
                             'hook': event.hook,
                             'func_name': func_name,
-                            'layer': layer,         # ADD: Layer for pipeline node mapping
-                            'direction': direction, # ADD: Direction (Inbound/Outbound)
+                            'layer': layer,        
+                            'direction': direction, 
                             'verdict': event.verdict,
                             'protocol': event.protocol,
                             'src_ip': trace._format_ip(event.src_ip),
@@ -1684,12 +1581,10 @@ class TraceSession:
                     except Exception as e:
                         pass
 
-            elif event.event_type >= 10 and event.event_type <= 41:  # Layer-specific events (INBOUND 10-25, OUTBOUND 30-41)
-                # Get layer and function name from event type
+            elif event.event_type >= 10 and event.event_type <= 41:  
                 layer = EVENT_TYPE_TO_LAYER.get(event.event_type, 'Unknown')
                 func_name = event.function_name.decode('utf-8', errors='ignore').strip()
                 if not func_name:
-                    # Derive function name from event type
                     event_type_func_map = {
                         # INBOUND
                         EVENT_TYPE_GRO_IN: 'dev_gro_receive',
@@ -1722,17 +1617,8 @@ class TraceSession:
                     }
                     func_name = event_type_func_map.get(event.event_type, 'unknown')
 
-                # Update stats
                 self.stats_by_direction_layer[direction][layer] += 1
                 self.events_by_func[func_name] += 1
-
-                # CRITICAL: Only VERDICT events have verdicts, IN events don't!
-                # Verdict events: TC_VERDICT, NAT_PRE_VERDICT, CT_VERDICT, ROUTE_VERDICT,
-                #                 TCP_DROP, UDP_DROP, SOCK_DROP
-                #                 ROUTE_OUT_LOOKUP_VERDICT, ROUTE_OUT_DISCARD, TC_EGRESS_VERDICT, DRIVER_TX_FAIL
-                # IN events: GRO_IN, TC_IN, NAT_PRE_IN, CT_IN, ROUTE_IN,
-                #           TCP_IN, UDP_IN, SOCK_TCP_IN, SOCK_UDP_IN
-                #           APP_TCP_SEND, APP_UDP_SEND, TCP_OUT, UDP_OUT, ROUTE_OUT_LOOKUP, ROUTE_OUT, TC_EGRESS_IN, DRIVER_TX
                 is_verdict_event = event.event_type in [
                     # INBOUND VERDICTS
                     EVENT_TYPE_TC_VERDICT, EVENT_TYPE_CT_VERDICT,
@@ -1976,17 +1862,6 @@ class TraceSession:
     def _make_packet_key(self, skb_addr: int, src_ip: int, dst_ip: int,
                          src_port: int, dst_port: int, protocol: int,
                          direction: str = "Unknown") -> str:
-        """
-        CRITICAL FIX: Add direction to prevent OUTPUT/INPUT loopback packet merge.
-
-        Create composite key for packet identification using 5-tuple + skb_addr + direction.
-        This prevents:
-        1. Different packets from being merged when kernel reuses SKB addresses
-        2. OUTPUT and INPUT paths of same loopback packet from being merged
-
-        Format: {skb_addr}:{protocol}:{src_ip}:{src_port}:{dst_ip}:{dst_port}:{direction}
-        Fallback: If packet info not available (0.0.0.0:0), use skb_addr:direction
-        """
         if src_ip == 0 and dst_ip == 0 and src_port == 0 and dst_port == 0:
             return f"{skb_addr:x}:{direction}"
 
@@ -1997,7 +1872,7 @@ class TraceSession:
             src_ip_str = "0.0.0.0"
             dst_ip_str = "0.0.0.0"
 
-        # ADD direction to separate OUTPUT and INPUT paths of same packet
+
         return f"{skb_addr:x}:{protocol}:{src_ip_str}:{src_port}:{dst_ip_str}:{dst_port}:{direction}"
 
     def _update_stats(self):
@@ -2014,7 +1889,6 @@ class TraceSession:
 
         valuable_traces = [trace for trace in self.completed_traces if trace.is_valuable_trace()]
 
-        # DEBUG: Count packets by direction
         inbound_completed = sum(1 for t in self.completed_traces if t.direction == 'Inbound')
         outbound_completed = sum(1 for t in self.completed_traces if t.direction == 'Outbound')
         inbound_valuable = sum(1 for t in valuable_traces if t.direction == 'Inbound')
@@ -2072,9 +1946,7 @@ class TraceSession:
             })
 
         if self.mode in ['nft', 'full']:
-            # Packets Dropped = DROP (0) + STOLEN (2)
             drops = sum(1 for t in self.completed_traces if t.final_verdict in [0, 2])
-            # Packets Accepted = ACCEPT (1) only
             accepts = sum(1 for t in self.completed_traces if t.final_verdict == 1)
             summary['statistics'].update({
                 'packets_dropped': drops,
@@ -2136,14 +2008,6 @@ class SessionManager:
             session = TraceSession(session_id, mode, pcap_filter, max_functions, trace_filter)
             if session.start():
                 self.sessions[session_id] = session
-
-                # REMOVED: Session realtime stats (use global realtime trace instead)
-                # if self.realtime:
-                #     try:
-                #         self.realtime.start_session_tracking(session_id, mode, trace_filter)
-                #     except Exception as e:
-                #         print(f"[Warning] Failed to start realtime tracking: {e}")
-
                 return True
             return False
 
@@ -2154,14 +2018,6 @@ class SessionManager:
             session = self.sessions[session_id]
             output_path = session.stop()
             del self.sessions[session_id]
-
-            # REMOVED: Session realtime stats (use global realtime trace instead)
-            # if self.realtime:
-            #     try:
-            #         self.realtime.stop_session_tracking(session_id)
-            #     except Exception as e:
-            #         print(f"[Warning] Failed to stop realtime tracking: {e}")
-
             return output_path
 
     def get_session_stats(self, session_id: str) -> Optional[Dict]:
@@ -2279,8 +2135,6 @@ def change_pwd(user=None):
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-
-# ==================== PROTECTED API ROUTES ====================
 
 @app.route('/api/health', methods=['GET'])
 def health_check():
