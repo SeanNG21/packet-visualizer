@@ -546,10 +546,6 @@ class PacketTrace:
         return socket.inet_ntoa(ip.to_bytes(4, byteorder='little'))
 
     def _build_realtime_stats(self) -> Dict:
-        """
-        Build realtime-like pipeline statistics from pipeline_stages and events.
-        Returns a structure similar to realtime's pipeline stats with drop tracking.
-        """
         # Group pipeline stages by direction
         stats_by_direction = {
             'Inbound': defaultdict(lambda: {'count': 0, 'drops': 0}),
@@ -619,12 +615,6 @@ class PacketTrace:
         }
 
     def is_valuable_trace(self) -> bool:
-        """
-        Determine if a trace is valuable enough to export.
-
-        CRITICAL: Outbound packets are ALWAYS valuable because they show
-        the complete outbound path (Application -> Driver TX).
-        """
 
         if self.direction == 'Outbound':
             return True

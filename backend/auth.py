@@ -15,7 +15,6 @@ from models import User, db
 
 
 def init_default_user():
-    """Initialize default root user if not exists"""
     root = User.query.filter_by(username='root').first()
     if not root:
         try:
@@ -37,16 +36,6 @@ def init_default_user():
 
 
 def authenticate_user(username: str, password: str) -> tuple:
-    """
-    Authenticate user credentials
-
-    Args:
-        username: Username
-        password: Plain text password
-
-    Returns:
-        tuple: (user, error_message) where error_message is None if successful
-    """
     user = User.query.filter_by(username=username).first()
 
     if not user:
@@ -69,15 +58,6 @@ def authenticate_user(username: str, password: str) -> tuple:
 
 
 def create_tokens(user_id: int) -> dict:
-    """
-    Create JWT access and refresh tokens
-
-    Args:
-        user_id: User ID
-
-    Returns:
-        dict: {access_token, refresh_token}
-    """
     access_token = create_access_token(
         identity=user_id,
         expires_delta=timedelta(hours=24)
@@ -115,12 +95,8 @@ def token_required(fn):
 
 
 def optional_token(fn):
-    """
-    Decorator for optional JWT token (allow anonymous but provide user if token valid)
-    """
     @wraps(fn)
     def decorated_function(*args, **kwargs):
-        # Check for token in header
         auth_header = request.headers.get('Authorization', '')
         user = None
 
@@ -139,17 +115,6 @@ def optional_token(fn):
 
 
 def change_password(user_id: int, old_password: str, new_password: str) -> tuple:
-    """
-    Change user password
-
-    Args:
-        user_id: User ID
-        old_password: Current password
-        new_password: New password
-
-    Returns:
-        tuple: (success, error_message)
-    """
     user = User.query.get(user_id)
 
     if not user:
