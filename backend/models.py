@@ -9,7 +9,6 @@ db = SQLAlchemy()
 
 
 class User(db.Model):
-    """User model for authentication"""
     __tablename__ = 'users'
 
     id = db.Column(db.Integer, primary_key=True)
